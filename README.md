@@ -44,11 +44,13 @@ Several servers, each in its own `[name]` section, with the shared settings at t
 ```
 theme = solarized-dark
 nicks = name
+highlight = Tamas, deploy
 
 [work]
 server = https://chat.example.com
 user_id = YOUR_USER_ID
 token = YOUR_TOKEN
+highlight = oncall, release
 
 [home]
 server = https://chat.example.org
@@ -69,6 +71,7 @@ Options:
 - `nicks = name` shows real names, `nicks = username` shows usernames
 - `downloads`: where attachments are saved, default `~/Downloads`
 - `images`: `auto` (default), `iterm`, `kitty` or `off`, how images are shown in the terminal
+- `highlight`: comma separated keywords that highlight a message like a mention. Case does not matter and only whole words match. At the top they apply to all servers, in a `[name]` section only to that server, in addition to the global ones. Your username always highlights. Can be given several times
 
 `./asciirc -S work` connects to the `[work]` server only.
 
@@ -88,6 +91,8 @@ Windows:
 
 - `Ctrl+G` go to a window: type a number or part of a name (`work/gen` for a server), `Tab` cycles matches, `Enter` switches
 - `Ctrl+X` jump to the next window with unread messages
+- The `[Act: ...]` list in the status bar shows windows with activity: mentions, direct messages and highlight keywords first in the highlight colour, then windows with new messages in bold, then windows with only joins and other events dimmed. The number in brackets counts unread messages
+- When you switch to a window with unread messages, a `-- new messages ---` line marks where you left off
 - `Ctrl+N` / `Ctrl+P` next / previous window
 - `PgUp` / `PgDn` or `Ctrl+U` / `Ctrl+D` scroll half a page, `Ctrl+K` / `Ctrl+J` one line. While scrolled up, `Enter` jumps back to the bottom and keeps what you typed
 - `Ctrl+S` scroll mode: `j` / `k` line, `Ctrl+U` / `Ctrl+D` half page, `Ctrl+B` / `Ctrl+F` page, `g` / `G` top / bottom, `/` searches older lines as you type (`Enter` keeps the match, `Esc` cancels), `n` / `N` next older / newer match, `q` or `Esc` leaves and jumps back to the bottom
