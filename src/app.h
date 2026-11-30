@@ -67,6 +67,8 @@ typedef struct {
 	unsigned history_call;
 	unsigned names_call;
 	int needs_read;
+	time_t seen;
+	time_t marker;
 } Window;
 
 static inline const char *win_label(const Window *w)
@@ -82,6 +84,7 @@ typedef struct {
 	int open;
 	int unread;
 	int mentions;
+	time_t ls;
 } Subscription;
 
 struct Server {
@@ -97,6 +100,8 @@ struct Server {
 	char **tctx_text;
 	size_t ntctx;
 	int tctx_budget;
+	char **hl_words;
+	size_t nhl_words;
 };
 
 #define INPUT_MAX 8192
@@ -174,6 +179,7 @@ void app_free(App *app);
 void app_info(App *app, Window *w, const char *fmt, ...);
 void app_error(App *app, Window *w, const char *fmt, ...);
 Server *app_add_server(App *app, const char *name, const Rc *rc);
+void app_add_highlight(Server *srv, const char *word);
 void app_start(App *app);
 void app_switch(App *app, size_t idx);
 void app_submit(App *app, const char *line);

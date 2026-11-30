@@ -10,6 +10,8 @@ typedef struct {
 	char *token;
 	char *username;
 	int insecure;
+	char **highlights;
+	size_t nhighlights;
 } ServerConfig;
 
 typedef struct {
@@ -17,6 +19,8 @@ typedef struct {
 	char *downloads;
 	char *images;
 	int show_usernames;
+	char **highlights;
+	size_t nhighlights;
 	ServerConfig *servers;
 	size_t nservers;
 } Config;

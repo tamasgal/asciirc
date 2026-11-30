@@ -643,7 +643,11 @@ int main(int argc, char **argv)
 			rc_free(&rc);
 			continue;
 		}
-		app_add_server(&app, sc->name, &rc);
+		Server *srv = app_add_server(&app, sc->name, &rc);
+		for (size_t k = 0; k < cfg.nhighlights; k++)
+			app_add_highlight(srv, cfg.highlights[k]);
+		for (size_t k = 0; k < sc->nhighlights; k++)
+			app_add_highlight(srv, sc->highlights[k]);
 	}
 	int rc = 1;
 	if (app.nservers == 0) {

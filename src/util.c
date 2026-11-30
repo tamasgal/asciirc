@@ -193,3 +193,28 @@ int strncasecmp_ascii(const char *a, const char *b, size_t n)
 	}
 	return 0;
 }
+
+static int word_char(unsigned char c)
+{
+	return isalnum(c) || c == '_' || c >= 0x80;
+}
+
+/* case insensitive, the match must not be part of a longer word when the keyword starts or ends with a word character */
+const char *str_find_word(const char *hay, const char *word)
+{
+	size_t n = strlen(word);
+	if (n == 0)
+		return NULL;
+	int check_start = word_char((unsigned char)word[0]);
+	int check_end = word_char((unsigned char)word[n - 1]);
+	for (const char *p = hay; *p; p++) {
+		if (strncasecmp_ascii(p, word, n) != 0)
+			continue;
+		if (check_start && p > hay && word_char((unsigned char)p[-1]))
+			continue;
+		if (check_end && word_char((unsigned char)p[n]))
+			continue;
+		return p;
+	}
+	return NULL;
+}

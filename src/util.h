@@ -31,5 +31,6 @@ long long now_ms(void);
 time_t parse_iso8601(const char *s);
 int str_casecmp(const char *a, const char *b);
 int strncasecmp_ascii(const char *a, const char *b, size_t n);
+const char *str_find_word(const char *hay, const char *word);
 
 #endif

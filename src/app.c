@@ -170,7 +170,7 @@ static void win_append(App *app, Window *w, Line *ln, int notify)
 	}
 	if (notify && !ln->own) {
 		Activity a = ACT_EVENT;
-		if (ln->highlight)
+		if (ln->highlight || (w->type == 'd' && ln->kind != LINE_EVENT))
 			a = ACT_HIGHLIGHT;
 		else if (ln->kind == LINE_MSG || ln->kind == LINE_ACTION)
 			a = ACT_MSG;
@@ -283,6 +283,16 @@ static void describe_event(Buf *b, const char *t, const char *user, const char *
 		buf_printf(b, "%s: %s (%s)", user, msg, t);
 	else
 		buf_printf(b, "%s: %s", user, t);
+}
+
+static int matches_keyword(const Server *srv, const char *text)
+{
+	if (srv->rc.username && str_find_word(text, srv->rc.username))
+		return 1;
+	for (size_t i = 0; i < srv->nhl_words; i++)
+		if (str_find_word(text, srv->hl_words[i]))
+			return 1;
+	return 0;
 }
 
 static int mentions_me(const Json *m, const char *me)
@@ -582,7 +592,7 @@ static int msg_to_line(App *app, const Json *m, Window *w, Line *ln, const Json 
 	ln->raw = xstrdup(msg);
 	ln->own = is_me(srv, user);
 	if (!ln->own && ln->kind == LINE_MSG)
-		ln->highlight = w->type == 'd' || mentions_me(m, srv->rc.username);
+		ln->highlight = mentions_me(m, srv->rc.username) || (!t && matches_keyword(srv, msg));
 	return 0;
 }
 
@@ -735,11 +745,17 @@ void app_switch(App *app, size_t idx)
 	if (idx != app->cur)
 		reset_modes(app);
 	Window *old = current(app);
-	if (old->needs_read && idx != app->cur)
-		mark_read(old);
+	if (idx != app->cur) {
+		if (old->needs_read)
+			mark_read(old);
+		old->seen = time(NULL);
+		old->marker = 0;
+	}
 	app->cur = idx;
 	Window *w = current(app);
 	int unread = w->activity >= ACT_MSG || w->needs_read;
+	if (w->activity >= ACT_MSG)
+		w->marker = w->seen;
 	w->activity = ACT_NONE;
 	w->unread = 0;
 	if (!w->history_loaded)
@@ -797,6 +813,7 @@ static Window *open_window(App *app, Server *srv, const char *rid, const char *n
 	free(wn);
 	if (type == 'd')
 		w->topic = xstrdup(w->name);
+	w->seen = time(NULL) - 1;
 	label_window(app, w);
 	return w;
 }
@@ -854,6 +871,11 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 		sub->open = json_get(s, "open") ? json_bool(json_get(s, "open")) : 1;
 		sub->unread = (int)json_num(json_get(s, "unread"), 0);
 		sub->mentions = (int)json_num(json_get(s, "userMentions"), 0);
+		const Json *ls = json_get(s, "ls");
+		if (json_str(ls))
+			sub->ls = parse_iso8601(json_str(ls));
+		else if (json_get(ls, "$date"))
+			sub->ls = (time_t)(json_num(json_get(ls, "$date"), 0) / 1000);
 	}
 	json_free(j);
 	qsort(srv->subs, srv->nsubs, sizeof(*srv->subs), sub_cmp);
@@ -863,6 +885,8 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 		if (!s->open || win_by_rid(app, srv, s->rid))
 			continue;
 		Window *w = open_window(app, srv, s->rid, s->name, s->type);
+		if (s->ls)
+			w->seen = s->ls;
 		if (initial && (s->unread > 0 || s->mentions > 0)) {
 			w->activity = s->mentions > 0 || s->type == 'd' ? ACT_HIGHLIGHT : ACT_MSG;
 			w->unread = s->unread;
@@ -1129,6 +1153,9 @@ void app_free(App *app)
 		}
 		free(srv->tctx_id);
 		free(srv->tctx_text);
+		for (size_t k = 0; k < srv->nhl_words; k++)
+			free(srv->hl_words[k]);
+		free(srv->hl_words);
 		rc_free(&srv->rc);
 		free(srv->name);
 		free(srv);
@@ -1160,6 +1187,15 @@ Server *app_add_server(App *app, const char *name, const Rc *rc)
 	if (!app->status_srv)
 		app->status_srv = srv;
 	return srv;
+}
+
+void app_add_highlight(Server *srv, const char *word)
+{
+	for (size_t i = 0; i < srv->nhl_words; i++)
+		if (str_casecmp(srv->hl_words[i], word) == 0)
+			return;
+	srv->hl_words = xrealloc(srv->hl_words, (srv->nhl_words + 1) * sizeof(*srv->hl_words));
+	srv->hl_words[srv->nhl_words++] = xstrdup(word);
 }
 
 void app_start(App *app)

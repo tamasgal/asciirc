@@ -25,6 +25,29 @@ static char *trim(char *s)
 	return s;
 }
 
+static void free_words(char **words, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		free(words[i]);
+	free(words);
+}
+
+/* comma separated, so a keyword can contain spaces */
+static void add_words(char ***words, size_t *n, char *val)
+{
+	for (char *p = val; p;) {
+		char *comma = strchr(p, ',');
+		if (comma)
+			*comma++ = '\0';
+		char *w = trim(p);
+		if (*w) {
+			*words = xrealloc(*words, (*n + 1) * sizeof(**words));
+			(*words)[(*n)++] = xstrdup(w);
+		}
+		p = comma;
+	}
+}
+
 static ServerConfig *add_server(Config *cfg, const char *name)
 {
 	cfg->servers = xrealloc(cfg->servers, (cfg->nservers + 1) * sizeof(*cfg->servers));
@@ -41,6 +64,7 @@ static void free_server(ServerConfig *sc)
 	free(sc->user_id);
 	free(sc->token);
 	free(sc->username);
+	free_words(sc->highlights, sc->nhighlights);
 }
 
 static int truthy(const char *v)
@@ -96,6 +120,13 @@ void config_parse(Config *cfg, const char *text, const char *path)
 				fprintf(stderr, "asciirc: %s:%d: images must be auto, iterm, kitty or off\n", path, lineno);
 			else
 				config_set(&cfg->images, val);
+			continue;
+		}
+		if (strcmp(key, "highlight") == 0) {
+			if (section >= 0)
+				add_words(&cfg->servers[section].highlights, &cfg->servers[section].nhighlights, val);
+			else
+				add_words(&cfg->highlights, &cfg->nhighlights, val);
 			continue;
 		}
 		if (strcmp(key, "nicks") == 0) {
@@ -230,5 +261,6 @@ void config_free(Config *cfg)
 	free(cfg->theme);
 	free(cfg->downloads);
 	free(cfg->images);
+	free_words(cfg->highlights, cfg->nhighlights);
 	memset(cfg, 0, sizeof(*cfg));
 }

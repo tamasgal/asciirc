@@ -891,6 +891,7 @@ const char *ui_theme_at(size_t i)
 	return i < sizeof(themes) / sizeof(themes[0]) ? themes[i].name : NULL;
 }
 
+/* two sequences, terminals like tmux drop an SGR with more than about 20 parameters */
 static void style(Buf *out, const char *params)
 {
 	buf_puts(out, "\x1b[0");
@@ -898,11 +899,9 @@ static void style(Buf *out, const char *params)
 		buf_putc(out, ';');
 		buf_puts(out, theme->base);
 	}
-	if (params && *params) {
-		buf_putc(out, ';');
-		buf_puts(out, params);
-	}
 	buf_putc(out, 'm');
+	if (params && *params)
+		buf_printf(out, "\x1b[%sm", params);
 }
 
 static const char *nick_color(const char *nick)
@@ -937,6 +936,39 @@ static void put_marker(Buf *pre, const char *params)
 	buf_puts(pre, "-!-");
 	style(pre, NULL);
 	buf_putc(pre, ' ');
+}
+
+typedef struct {
+	size_t start;
+	size_t end;
+	const char *style;
+} Span;
+
+/* "[file] name (size, type)": the tag and name in the info colour, the name underlined, size and type dimmed */
+static size_t file_spans(const Line *ln, const char *text, size_t from, size_t to, Span *sp, size_t max,
+			 const char *name_style)
+{
+	size_t n = 0, k = 0;
+	for (size_t i = from; i < to && n + 3 <= max; i++) {
+		if ((i > from && text[i - 1] != '\n') || strncmp(text + i, "[file] ", 7) != 0)
+			continue;
+		sp[n++] = (Span){ i, i + 6, theme->info };
+		size_t p = i + 7;
+		size_t nl = k < ln->natts && ln->atts[k].name ? strlen(ln->atts[k].name) : 0;
+		k++;
+		if (!nl || p + nl > to || strncmp(text + p, ln->atts[k - 1].name, nl) != 0)
+			continue;
+		sp[n++] = (Span){ p, p + nl, name_style };
+		p += nl;
+		if (strncmp(text + p, " (", 2) != 0)
+			continue;
+		size_t q = p + 2;
+		while (q < to && text[q] != ')' && text[q] != '\n')
+			q++;
+		if (q < to && text[q] == ')')
+			sp[n++] = (Span){ p + 1, q + 1, theme->daychange };
+	}
+	return n;
 }
 
 static void render_line(const Line *ln, int width, RowList *rl, int selected)
@@ -996,6 +1028,16 @@ static void render_line(const Line *ln, int width, RowList *rl, int selected)
 	size_t len = strlen(text);
 	size_t dim_end = ln->ctx_len < len ? ln->ctx_len : len;
 	size_t dim_start = ln->meta_len < len ? len - ln->meta_len : 0;
+	char name_style[128];
+	snprintf(name_style, sizeof(name_style), "%s;4", theme->info);
+	Span spans[32];
+	size_t nspans = 0;
+	if (dim_end > 0)
+		spans[nspans++] = (Span){ 0, dim_end, theme->daychange };
+	if (ln->natts)
+		nspans += file_spans(ln, text, dim_end, dim_start, spans + nspans, 31 - nspans, name_style);
+	if (dim_start < len)
+		spans[nspans++] = (Span){ dim_start, len, theme->daychange };
 	int indent = prew < width / 2 ? prew : 2;
 	int first_avail = width - prew;
 	int avail = width - indent;
@@ -1044,13 +1086,14 @@ static void render_line(const Line *ln, int width, RowList *rl, int selected)
 		for (size_t a = row_start; a < row_end;) {
 			size_t e = row_end;
 			const char *st = text_style;
-			if (a < dim_end) {
-				e = row_end < dim_end ? row_end : dim_end;
-				st = theme->daychange;
-			} else if (a >= dim_start) {
-				st = theme->daychange;
-			} else if (row_end > dim_start) {
-				e = dim_start;
+			for (size_t k = 0; k < nspans; k++) {
+				if (a >= spans[k].start && a < spans[k].end) {
+					st = spans[k].style;
+					e = spans[k].end < row_end ? spans[k].end : row_end;
+					break;
+				}
+				if (spans[k].start > a && spans[k].start < e)
+					e = spans[k].start;
 			}
 			style(&row, st);
 			buf_append(&row, text + a, e - a);
@@ -1088,6 +1131,20 @@ static char *render_day_change(time_t ts)
 	return buf_steal(&row);
 }
 
+static char *render_new_marker(void)
+{
+	static const char label[] = "-- new messages ";
+	Buf row;
+	buf_init(&row);
+	style(&row, theme->hl_nick);
+	int n = cols < (int)sizeof(label) - 1 ? cols : (int)sizeof(label) - 1;
+	buf_append(&row, label, (size_t)n);
+	for (; n < cols; n++)
+		buf_putc(&row, '-');
+	style(&row, NULL);
+	return buf_steal(&row);
+}
+
 static long day_key(time_t ts)
 {
 	struct tm tm;
@@ -1115,13 +1172,6 @@ static const char *state_label(DdpState s)
 	}
 }
 
-typedef struct {
-	size_t idx;
-	Activity act;
-	int width;
-	int shown;
-} ActEntry;
-
 static int act_entry_width(const Window *win, size_t idx)
 {
 	char tmp[32];
@@ -1134,82 +1184,63 @@ static int act_entry_width(const Window *win, size_t idx)
 	return w;
 }
 
+static void put_act_entry(Buf *s, const Window *win, size_t idx)
+{
+	if (win->activity == ACT_HIGHLIGHT) {
+		style(s, theme->bar_hl);
+	} else if (win->activity == ACT_MSG) {
+		style(s, theme->bar_act);
+	} else {
+		char dim[256];
+		snprintf(dim, sizeof(dim), "%s;2", theme->bar);
+		style(s, dim);
+	}
+	buf_printf(s, "%zu:", idx + 1);
+	put_trunc(s, win_label(win), 20);
+	if (win->unread > 0)
+		buf_printf(s, "(%d)", win->unread);
+	style(s, theme->bar);
+}
+
+/* mentions first, then messages, then events, each by window number, cut from the end when too wide */
 static int draw_activity(App *app, Buf *s, int avail)
 {
-	ActEntry *e = xcalloc(app->nwins, sizeof(*e));
+	size_t *idx = xcalloc(app->nwins ? app->nwins : 1, sizeof(*idx));
 	size_t n = 0;
-	for (size_t i = 0; i < app->nwins; i++) {
-		Window *win = app->wins[i];
-		if (i == app->cur || win->activity == ACT_NONE)
-			continue;
-		e[n].idx = i;
-		e[n].act = win->activity;
-		e[n].width = act_entry_width(win, i);
-		e[n].shown = 1;
-		n++;
-	}
+	for (int a = ACT_HIGHLIGHT; a > ACT_NONE; a--)
+		for (size_t i = 0; i < app->nwins; i++)
+			if (i != app->cur && (int)app->wins[i]->activity == a)
+				idx[n++] = i;
 	if (n == 0) {
-		free(e);
+		free(idx);
 		return 0;
 	}
-	size_t shown = n;
-	for (;;) {
-		int total = 8;
-		for (size_t k = 0; k < n; k++)
-			if (e[k].shown)
-				total += e[k].width + 1;
-		char more[16] = "";
-		if (shown < n)
-			total += snprintf(more, sizeof(more), "+%zu ", n - shown);
-		if (total <= avail || shown == 0)
+	int used = 8;
+	size_t shown = 0;
+	char more[32];
+	for (; shown < n; shown++) {
+		int w = act_entry_width(app->wins[idx[shown]], idx[shown]) + (shown ? 1 : 0);
+		int mw = shown + 1 < n ? snprintf(more, sizeof(more), " +%zu", n - shown - 1) : 0;
+		if (used + w + mw > avail)
 			break;
-		size_t drop = n;
-		for (size_t k = 0; k < n; k++) {
-			if (!e[k].shown)
-				continue;
-			if (drop == n || e[k].act < e[drop].act ||
-			    (e[k].act == e[drop].act && app->wins[e[k].idx]->unread <= app->wins[e[drop].idx]->unread))
-				drop = k;
-		}
-		e[drop].shown = 0;
-		shown--;
+		used += w;
 	}
-	if (shown == 0 && 13 > avail) {
-		free(e);
+	more[0] = '\0';
+	if (shown < n)
+		used += snprintf(more, sizeof(more), "%s+%zu", shown ? " " : "", n - shown);
+	if (used > avail) {
+		free(idx);
 		return 0;
 	}
-
-	int used = 0;
 	buf_puts(s, "[Act: ");
-	used += 6;
-	for (size_t k = 0; k < n; k++) {
-		if (!e[k].shown)
-			continue;
-		Window *win = app->wins[e[k].idx];
-		style(s, e[k].act == ACT_HIGHLIGHT ? theme->bar_hl : e[k].act == ACT_MSG ? theme->bar_act : theme->bar);
-		char tmp[32];
-		snprintf(tmp, sizeof(tmp), "%zu:", e[k].idx + 1);
-		buf_puts(s, tmp);
-		put_trunc(s, win_label(win), 20);
-		if (win->unread > 0)
-			buf_printf(s, "(%d)", win->unread);
-		style(s, theme->bar);
-		buf_putc(s, ' ');
-		used += e[k].width + 1;
+	for (size_t k = 0; k < shown; k++) {
+		if (k)
+			buf_putc(s, ' ');
+		put_act_entry(s, app->wins[idx[k]], idx[k]);
 	}
-	if (shown < n) {
-		char more[16];
-		used += snprintf(more, sizeof(more), "+%zu ", n - shown);
-		buf_puts(s, more);
-	}
-	if (s->data[s->len - 1] == ' ') {
-		s->len--;
-		s->data[s->len] = '\0';
-		used--;
-	}
+	buf_puts(s, more);
 	buf_puts(s, "] ");
-	used += 2;
-	free(e);
+	free(idx);
 	return used;
 }
 
@@ -1346,6 +1377,8 @@ static void draw_messages(Window *w, const char *sel_id, size_t hit, int *reveal
 		for (size_t k = one.n; k > 0; k--)
 			rows_push(&all, one.rows[k - 1]);
 		free(one.rows);
+		if (i > 1 && w->marker && w->lines[i - 2].ts <= w->marker && w->lines[i - 1].ts > w->marker)
+			rows_push(&all, render_new_marker());
 		if (i > 1 && day_key(w->lines[i - 2].ts) != day_key(w->lines[i - 1].ts))
 			rows_push(&all, render_day_change(w->lines[i - 1].ts));
 	}
