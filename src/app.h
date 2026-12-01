@@ -97,6 +97,7 @@ struct Server {
 	int ever_ready;
 	long long reconnect_at;
 	int reconnect_delay;
+	long long lost_at;
 	char **tctx_id;
 	char **tctx_text;
 	size_t ntctx;
@@ -233,6 +234,6 @@ void app_view_save(App *app, int open);
 void app_view_close(App *app);
 void app_ddp_tick(App *app);
 void app_ddp_readable(App *app, Server *srv);
-long long app_next_reconnect(const App *app);
+long long app_next_timer(const App *app);
 
 #endif

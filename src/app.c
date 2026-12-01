@@ -15,6 +15,8 @@
 #define MAX_LINES 5000
 #define HISTORY_COUNT 50
 #define RECONNECT_MAX 60
+#define PING_IDLE 30000
+#define PING_TIMEOUT 15000
 #define UPLOAD_MAX (100L * 1024 * 1024)
 
 typedef struct {
@@ -1007,6 +1009,20 @@ static void on_ready(void *ctx)
 	App *app = srv->app;
 	srv->reconnect_delay = 0;
 	srv_msg(srv, LINE_INFO, "Realtime connection established");
+	if (srv->lost_at) {
+		long long s = (now_ms() - srv->lost_at) / 1000;
+		char dur[32];
+		if (s < 60)
+			snprintf(dur, sizeof(dur), "%llds", s);
+		else if (s < 3600)
+			snprintf(dur, sizeof(dur), "%lldm %llds", s / 60, s % 60);
+		else
+			snprintf(dur, sizeof(dur), "%lldh %lldm", s / 3600, s / 60 % 60);
+		for (size_t i = 0; i < app->nwins; i++)
+			if (app->wins[i]->srv == srv)
+				app_info(app, app->wins[i], "Reconnected after %s offline", dur);
+		srv->lost_at = 0;
+	}
 	if (srv->ever_ready) {
 		load_subscriptions(app, srv, 0);
 		for (size_t i = 0; i < app->nwins; i++)
@@ -1056,8 +1072,34 @@ static void schedule_reconnect(Server *srv)
 	srv_msg(srv, LINE_INFO, "Reconnecting in %d seconds", srv->reconnect_delay);
 }
 
+static void connection_lost(Server *srv, const char *why)
+{
+	App *app = srv->app;
+	rc_ddp_disconnect(&srv->rc);
+	srv_msg(srv, LINE_ERROR, "Realtime connection %s", why);
+	if (srv->ever_ready && !srv->lost_at) {
+		srv->lost_at = now_ms();
+		for (size_t i = 0; i < app->nwins; i++)
+			if (app->wins[i]->srv == srv)
+				app_error(app, app->wins[i], "Connection to the server %s, reconnecting", why);
+	}
+	schedule_reconnect(srv);
+	app->dirty = 1;
+}
+
 void app_ddp_tick(App *app)
 {
+	long long now = now_ms();
+	for (size_t i = 0; i < app->nservers; i++) {
+		Server *srv = app->servers[i];
+		Rc *rc = &srv->rc;
+		if (rc->state == DDP_OFFLINE)
+			continue;
+		if (rc->ping_sent && now - rc->ping_sent >= PING_TIMEOUT)
+			connection_lost(srv, "stalled");
+		else if (!rc->ping_sent && now - rc->last_recv >= PING_IDLE && rc_ddp_ping(rc) < 0)
+			connection_lost(srv, "lost");
+	}
 	for (size_t i = 0; i < app->nservers; i++) {
 		Server *srv = app->servers[i];
 		if (srv->rc.state != DDP_OFFLINE || srv->reconnect_at < 0 || now_ms() < srv->reconnect_at)
@@ -1074,20 +1116,25 @@ void app_ddp_tick(App *app)
 
 void app_ddp_readable(App *app, Server *srv)
 {
-	if (rc_ddp_process(&srv->rc, &handlers, srv) < 0) {
-		srv_msg(srv, LINE_ERROR, "Realtime connection lost");
-		schedule_reconnect(srv);
-	}
+	if (rc_ddp_process(&srv->rc, &handlers, srv) < 0)
+		connection_lost(srv, "lost");
 	app->dirty = 1;
 }
 
-long long app_next_reconnect(const App *app)
+long long app_next_timer(const App *app)
 {
 	long long next = -1;
 	for (size_t i = 0; i < app->nservers; i++) {
-		const Server *srv = app->servers[i];
-		if (srv->rc.state == DDP_OFFLINE && srv->reconnect_at >= 0 && (next < 0 || srv->reconnect_at < next))
-			next = srv->reconnect_at;
+		const Rc *rc = &app->servers[i]->rc;
+		long long t;
+		if (rc->state == DDP_OFFLINE)
+			t = app->servers[i]->reconnect_at;
+		else if (rc->ping_sent)
+			t = rc->ping_sent + PING_TIMEOUT;
+		else
+			t = rc->last_recv + PING_IDLE;
+		if (t >= 0 && (next < 0 || t < next))
+			next = t;
 	}
 	return next;
 }

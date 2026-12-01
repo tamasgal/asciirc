@@ -20,6 +20,8 @@ typedef struct {
 	WebSocket ws;
 	DdpState state;
 	unsigned next_id;
+	long long last_recv;
+	long long ping_sent;
 } Rc;
 
 typedef struct {
@@ -54,6 +56,7 @@ int rc_ddp_connect(Rc *rc, char *err, size_t errlen);
 void rc_ddp_disconnect(Rc *rc);
 int rc_ddp_fd(const Rc *rc);
 int rc_ddp_process(Rc *rc, const RcHandlers *h, void *ctx);
+int rc_ddp_ping(Rc *rc);
 unsigned rc_ddp_call(Rc *rc, const char *method, const char *params);
 
 #endif

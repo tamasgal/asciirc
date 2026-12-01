@@ -308,6 +308,8 @@ int rc_ddp_connect(Rc *rc, char *err, size_t errlen)
 		return -1;
 	}
 	rc->state = DDP_CONNECTING;
+	rc->last_recv = now_ms();
+	rc->ping_sent = 0;
 	return 0;
 }
 
@@ -425,7 +427,12 @@ static void ddp_handle(Rc *rc, const Json *m, const RcHandlers *h, void *ctx)
 
 int rc_ddp_process(Rc *rc, const RcHandlers *h, void *ctx)
 {
+	size_t before = rc->ws.in.len;
 	int alive = ws_fill(&rc->ws) == 0;
+	if (rc->ws.in.len > before) {
+		rc->last_recv = now_ms();
+		rc->ping_sent = 0;
+	}
 	for (;;) {
 		char *msg;
 		size_t len;
@@ -449,6 +456,18 @@ int rc_ddp_process(Rc *rc, const RcHandlers *h, void *ctx)
 		return -1;
 	}
 	return 0;
+}
+
+int rc_ddp_ping(Rc *rc)
+{
+	Buf b;
+	buf_init(&b);
+	buf_puts(&b, "{\"msg\":\"ping\"}");
+	int r = ddp_send(rc, &b);
+	buf_free(&b);
+	if (r == 0)
+		rc->ping_sent = now_ms();
+	return r;
 }
 
 unsigned rc_ddp_call(Rc *rc, const char *method, const char *params)

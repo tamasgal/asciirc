@@ -479,7 +479,7 @@ static int run(App *app)
 
 		long long now = now_ms();
 		long long timeout = 60000 - now % 60000 + 10;
-		long long next = app_next_reconnect(app);
+		long long next = app_next_timer(app);
 		if (next >= 0 && next - now < timeout)
 			timeout = next - now < 0 ? 0 : next - now;
 		if (preview_pending(app))
