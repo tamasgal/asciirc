@@ -1911,11 +1911,14 @@ static void cmd_clear(App *app)
 static void cmd_theme(App *app, const char *arg)
 {
 	if (*arg) {
-		if (ui_set_theme(arg) < 0)
+		if (ui_set_theme(arg) < 0) {
 			app_error(app, current(app), "Unknown theme: %s", arg);
-		else
-			app_info(app, current(app), "Theme set to %s, add \"theme = %s\" to the config file to keep it",
-				 ui_theme_name(), ui_theme_name());
+			return;
+		}
+		/* rows under inline previews are skipped while the previews stay, they would keep the old background */
+		ui_redraw_all();
+		app_info(app, current(app), "Theme set to %s, add \"theme = %s\" to the config file to keep it",
+			 ui_theme_name(), ui_theme_name());
 		return;
 	}
 	Buf b;
