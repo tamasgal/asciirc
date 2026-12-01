@@ -16,6 +16,9 @@ void fit_cells(int img_w, int img_h, int cell_w, int cell_h, int max_cols, int m
 void gfx_iterm(Buf *out, const void *data, size_t len, int c, int r);
 void gfx_kitty(Buf *out, const void *data, size_t len, int c, int r);
 void gfx_kitty_clear(Buf *out);
+void gfx_kitty_send(Buf *out, const void *data, size_t len, unsigned id);
+void gfx_kitty_place(Buf *out, unsigned id, unsigned pid, int c, int r, int y, int h);
+void gfx_kitty_hide(Buf *out);
 Graphics gfx_detect(const char *setting);
 
 #endif

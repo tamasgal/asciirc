@@ -18,6 +18,7 @@ typedef struct {
 	char *theme;
 	char *downloads;
 	char *images;
+	char *previews;
 	int show_usernames;
 	char **highlights;
 	size_t nhighlights;

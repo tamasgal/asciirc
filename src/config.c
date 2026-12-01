@@ -122,6 +122,15 @@ void config_parse(Config *cfg, const char *text, const char *path)
 				config_set(&cfg->images, val);
 			continue;
 		}
+		if (strcmp(key, "previews") == 0) {
+			char *end;
+			long n = strtol(val, &end, 10);
+			if (end == val || *end || n < 0 || n > 100)
+				fprintf(stderr, "asciirc: %s:%d: previews must be a number of rows from 0 to 100\n", path, lineno);
+			else
+				config_set(&cfg->previews, val);
+			continue;
+		}
 		if (strcmp(key, "highlight") == 0) {
 			if (section >= 0)
 				add_words(&cfg->servers[section].highlights, &cfg->servers[section].nhighlights, val);
@@ -261,6 +270,7 @@ void config_free(Config *cfg)
 	free(cfg->theme);
 	free(cfg->downloads);
 	free(cfg->images);
+	free(cfg->previews);
 	free_words(cfg->highlights, cfg->nhighlights);
 	memset(cfg, 0, sizeof(*cfg));
 }

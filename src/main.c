@@ -2,6 +2,7 @@
 #include "config.h"
 #include "files.h"
 #include "net.h"
+#include "preview.h"
 #include "rc.h"
 #include "ui.h"
 #include "util.h"
@@ -481,6 +482,8 @@ static int run(App *app)
 		long long next = app_next_reconnect(app);
 		if (next >= 0 && next - now < timeout)
 			timeout = next - now < 0 ? 0 : next - now;
+		if (preview_pending(app))
+			timeout = 0;
 		int r = poll(fds, nfds, (int)timeout);
 		if (r < 0 && errno != EINTR) {
 			ret = -1;
@@ -506,7 +509,9 @@ static int run(App *app)
 			if (fds[i].revents)
 				app_ddp_readable(app, owner[i]);
 		app_ddp_tick(app);
-		if (r == 0)
+		if (r == 0 && preview_pending(app))
+			preview_fetch(app);
+		else if (r == 0)
 			app->dirty = 1;
 		if (app->dirty && !app->quit) {
 			ui_draw(app);
@@ -629,6 +634,7 @@ int main(int argc, char **argv)
 	app_init(&app);
 	app.show_usernames = cfg.show_usernames;
 	app.gfx = gfx_detect(cfg.images);
+	app.preview_rows = cfg.previews ? atoi(cfg.previews) : 8;
 	app.downloads = downloads_dir(cfg.downloads);
 	char **failed = xcalloc(cfg.nservers, sizeof(*failed));
 	size_t nfailed = 0;

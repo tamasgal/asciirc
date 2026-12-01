@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "files.h"
 #include "image.h"
+#include "preview.h"
 #include "util.h"
 
 #include <ctype.h>
@@ -29,9 +30,11 @@ static void on_winch(int sig)
 }
 
 static int cell_w, cell_h;
+static unsigned gfx_epoch = 1;
 
 static void update_size(void)
 {
+	gfx_epoch++;
 	struct winsize ws;
 	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
 		rows = ws.ws_row;
@@ -213,6 +216,7 @@ int ui_check_resize(void)
 
 void ui_redraw_all(void)
 {
+	gfx_epoch++;
 	write_all("\x1b[2J", 4);
 }
 
@@ -916,10 +920,26 @@ static const char *nick_color(const char *nick)
 }
 
 typedef struct {
+	size_t row;
+	int col;
+	int c;
+	int r;
+	Preview *p;
+} Place;
+
+typedef struct {
 	char **rows;
 	size_t n;
 	size_t cap;
+	Place *places;
+	size_t nplaces;
 } RowList;
+
+static void places_push(RowList *rl, Place pl)
+{
+	rl->places = xrealloc(rl->places, (rl->nplaces + 1) * sizeof(*rl->places));
+	rl->places[rl->nplaces++] = pl;
+}
 
 static void rows_push(RowList *rl, char *row)
 {
@@ -971,7 +991,24 @@ static size_t file_spans(const Line *ln, const char *text, size_t from, size_t t
 	return n;
 }
 
-static void render_line(const Line *ln, int width, RowList *rl, int selected)
+/* blank rows below the text where the previews of image attachments go */
+static void render_previews(App *app, Server *srv, const Line *ln, int width, int indent, RowList *rl)
+{
+	int max_rows = app->preview_rows < rows - 3 ? app->preview_rows : rows - 3;
+	for (size_t i = 0; i < ln->natts; i++) {
+		Preview *p = preview_get(app, srv, &ln->atts[i]);
+		if (!p || p->state == PREVIEW_FAILED || p->width <= 0 || p->height <= 0)
+			continue;
+		int c, r;
+		fit_cells(p->width, p->height, cell_w, cell_h, width - indent, max_rows, &c, &r);
+		if (p->state == PREVIEW_READY)
+			places_push(rl, (Place){ rl->n, indent + 1, c, r, p });
+		for (int k = 0; k < r; k++)
+			rows_push(rl, xstrdup(""));
+	}
+}
+
+static void render_line(App *app, Server *srv, const Line *ln, int width, RowList *rl, int selected)
 {
 	Buf pre;
 	buf_init(&pre);
@@ -1112,6 +1149,8 @@ static void render_line(const Line *ln, int width, RowList *rl, int selected)
 		cur_avail = avail;
 	}
 	buf_free(&pre);
+	if (ln->natts && ln->kind == LINE_MSG)
+		render_previews(app, srv, ln, width, indent, rl);
 }
 
 static char *render_day_change(time_t ts)
@@ -1356,8 +1395,81 @@ static void draw_status(App *app, Buf *out, int row)
 	buf_free(&s);
 }
 
-static void draw_messages(Window *w, const char *sel_id, size_t hit, int *reveal, Buf *out, int top, int height)
+typedef struct {
+	Preview *p;
+	unsigned id;
+	int row;
+	int col;
+	int c;
+	int r;
+	int from;
+	int to;
+} Shown;
+
+#define SHOWN_MAX 64
+
+static Shown shown[SHOWN_MAX];
+static size_t nshown;
+static unsigned shown_epoch, kitty_epoch;
+
+/* previews are only sent again when their layout changed, otherwise their rows are left alone */
+static size_t visible_previews(App *app, const RowList *all, int scroll, int visible, Shown *sh)
 {
+	size_t n = 0;
+	for (size_t i = 0; i < all->nplaces && n < SHOWN_MAX; i++) {
+		const Place *pl = &all->places[i];
+		int row = scroll + visible - 1 - (int)pl->row;
+		int from = row < 0 ? -row : 0;
+		int to = visible - row < pl->r ? visible - row : pl->r;
+		if (to <= from || (app->gfx == GFX_ITERM && (from > 0 || to < pl->r)))
+			continue;
+		sh[n++] = (Shown){ pl->p, pl->p->id, row, pl->col, pl->c, pl->r, from, to };
+	}
+	return n;
+}
+
+static void draw_previews(App *app, Buf *out, int top)
+{
+	for (size_t i = 0; i < nshown; i++) {
+		const Shown *sh = &shown[i];
+		Preview *p = sh->p;
+		buf_printf(out, "\x1b[%d;%dH", top + sh->row + sh->from, sh->col);
+		if (app->gfx == GFX_ITERM) {
+			gfx_iterm(out, p->data.data, p->data.len, sh->c, sh->r);
+			continue;
+		}
+		if (p->sent != gfx_epoch) {
+			gfx_kitty_send(out, p->data.data, p->data.len, p->id);
+			buf_printf(out, "\x1b[%d;%dH", top + sh->row + sh->from, sh->col);
+			p->sent = gfx_epoch;
+		}
+		unsigned pid = (unsigned)i + 1;
+		if (sh->from == 0 && sh->to == sh->r)
+			gfx_kitty_place(out, p->id, pid, sh->c, sh->r, 0, 0);
+		else
+			gfx_kitty_place(out, p->id, pid, sh->c, sh->to - sh->from, sh->from * p->height / sh->r,
+					(sh->to - sh->from) * p->height / sh->r);
+	}
+}
+
+static void hide_previews(App *app, Buf *out)
+{
+	if (app->gfx == GFX_KITTY && kitty_epoch != gfx_epoch) {
+		gfx_kitty_clear(out);
+		kitty_epoch = gfx_epoch;
+	} else if (app->gfx == GFX_KITTY && nshown) {
+		gfx_kitty_hide(out);
+	}
+	nshown = 0;
+	shown_epoch = 0;
+}
+
+static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
+{
+	const char *sel_id = app->sel_id;
+	size_t hit = app->scroll_mode ? app->search_hit : 0;
+	int *reveal = &app->search_reveal;
+	Server *srv = win_server(app, w);
 	size_t sel = 0;
 	if (sel_id)
 		for (size_t i = w->nlines; i > 0 && !sel; i--)
@@ -1366,17 +1478,23 @@ static void draw_messages(Window *w, const char *sel_id, size_t hit, int *reveal
 	if (!sel && hit <= w->nlines)
 		sel = hit;
 	size_t sel_lo = 0, sel_hi = 0;
-	RowList all = { NULL, 0, 0 };
+	RowList all = { NULL, 0, 0, NULL, 0 };
 	for (size_t i = w->nlines; i > 0 && (all.n < (size_t)(height + w->scroll) || (sel && (i >= sel || *reveal))); i--) {
-		RowList one = { NULL, 0, 0 };
-		render_line(&w->lines[i - 1], cols, &one, i == sel);
+		RowList one = { NULL, 0, 0, NULL, 0 };
+		render_line(app, srv, &w->lines[i - 1], cols, &one, i == sel);
 		if (i == sel) {
 			sel_lo = all.n;
 			sel_hi = all.n + one.n;
 		}
+		for (size_t k = 0; k < one.nplaces; k++) {
+			Place pl = one.places[k];
+			pl.row = all.n + one.n - 1 - pl.row;
+			places_push(&all, pl);
+		}
 		for (size_t k = one.n; k > 0; k--)
 			rows_push(&all, one.rows[k - 1]);
 		free(one.rows);
+		free(one.places);
 		if (i > 1 && w->marker && w->lines[i - 2].ts <= w->marker && w->lines[i - 1].ts > w->marker)
 			rows_push(&all, render_new_marker());
 		if (i > 1 && day_key(w->lines[i - 2].ts) != day_key(w->lines[i - 1].ts))
@@ -1401,7 +1519,21 @@ static void draw_messages(Window *w, const char *sel_id, size_t hit, int *reveal
 	int visible = total - w->scroll;
 	if (visible > height)
 		visible = height;
+	Shown now[SHOWN_MAX];
+	size_t nnow = visible_previews(app, &all, w->scroll, visible, now);
+	int same = shown_epoch == gfx_epoch && nnow == nshown;
+	for (size_t i = 0; same && i < nnow; i++)
+		same = now[i].id == shown[i].id && now[i].row == shown[i].row && now[i].col == shown[i].col &&
+		       now[i].c == shown[i].c && now[i].r == shown[i].r && now[i].from == shown[i].from &&
+		       now[i].to == shown[i].to;
+	if (!same)
+		hide_previews(app, out);
 	for (int r = 0; r < height; r++) {
+		int covered = 0;
+		for (size_t i = 0; same && i < nnow && !covered; i++)
+			covered = r >= now[i].row + now[i].from && r < now[i].row + now[i].to;
+		if (covered)
+			continue;
 		buf_printf(out, "\x1b[%d;1H", top + r);
 		style(out, NULL);
 		if (r < visible) {
@@ -1410,9 +1542,16 @@ static void draw_messages(Window *w, const char *sel_id, size_t hit, int *reveal
 		}
 		buf_puts(out, "\x1b[K");
 	}
+	if (!same) {
+		memcpy(shown, now, nnow * sizeof(*now));
+		nshown = nnow;
+		shown_epoch = gfx_epoch;
+		draw_previews(app, out, top);
+	}
 	for (size_t i = 0; i < all.n; i++)
 		free(all.rows[i]);
 	free(all.rows);
+	free(all.places);
 }
 
 static int draw_prompt(Buf *out, int row, const char *label, const char *text, const char *hint)
@@ -1614,16 +1753,24 @@ void ui_draw(App *app)
 	draw_bar(&out, 1, top.data, tw);
 	buf_free(&top);
 
-	if (app->view_active)
+	app->preview_frame++;
+	if (app->preview_flush) {
+		app->preview_flush = 0;
+		gfx_epoch++;
+	}
+	if (app->view_active) {
+		if (nshown)
+			hide_previews(app, &out);
 		draw_view(app, &out);
-	else {
+	} else {
 		if (image_shown) {
 			if (image_shown == GFX_KITTY)
 				gfx_kitty_clear(&out);
 			buf_puts(&out, "\x1b[2J");
 			image_shown = GFX_NONE;
+			gfx_epoch++;
 		}
-		draw_messages(w, app->sel_id, app->scroll_mode ? app->search_hit : 0, &app->search_reveal, &out, 2, rows - 3);
+		draw_messages(app, w, &out, 2, rows - 3);
 	}
 	draw_status(app, &out, rows - 1);
 	int col = draw_input(app, &out, rows);

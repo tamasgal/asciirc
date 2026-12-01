@@ -18,6 +18,7 @@ typedef enum {
 typedef struct {
 	char *name;
 	char *link;
+	char *thumb;
 	char *mime;
 	long long size;
 	int width;
@@ -104,6 +105,24 @@ struct Server {
 	size_t nhl_words;
 };
 
+typedef enum {
+	PREVIEW_PENDING,
+	PREVIEW_READY,
+	PREVIEW_FAILED
+} PreviewState;
+
+typedef struct {
+	Server *srv;
+	char *link;
+	PreviewState state;
+	Buf data;
+	int width;
+	int height;
+	unsigned id;
+	unsigned sent;
+	unsigned long used;
+} Preview;
+
 #define INPUT_MAX 8192
 #define HISTORY_MAX 100
 
@@ -167,6 +186,12 @@ typedef struct App {
 	Buf view_data;
 	int view_w;
 	int view_h;
+	int preview_rows;
+	Preview **previews;
+	size_t npreviews;
+	unsigned preview_ids;
+	unsigned long preview_frame;
+	int preview_flush;
 } App;
 
 static inline Server *win_server(const App *app, const Window *w)

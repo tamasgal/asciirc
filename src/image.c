@@ -1,6 +1,7 @@
 #include "image.h"
 
 #include <openssl/evp.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,7 +110,7 @@ void gfx_iterm(Buf *out, const void *data, size_t len, int c, int r)
 
 #define KITTY_CHUNK 3072
 
-void gfx_kitty(Buf *out, const void *data, size_t len, int c, int r)
+static void kitty_chunks(Buf *out, const char *head, const void *data, size_t len)
 {
 	const unsigned char *p = data;
 	size_t off = 0;
@@ -117,13 +118,43 @@ void gfx_kitty(Buf *out, const void *data, size_t len, int c, int r)
 		size_t n = len - off > KITTY_CHUNK ? KITTY_CHUNK : len - off;
 		int more = off + n < len;
 		if (off == 0)
-			buf_printf(out, "\x1b_Ga=T,f=100,q=2,c=%d,r=%d,m=%d;", c, r, more);
+			buf_printf(out, "\x1b_G%s,m=%d;", head, more);
 		else
 			buf_printf(out, "\x1b_Gm=%d;", more);
 		put_base64(out, p + off, n);
 		buf_puts(out, "\x1b\\");
 		off += n;
 	} while (off < len);
+}
+
+void gfx_kitty(Buf *out, const void *data, size_t len, int c, int r)
+{
+	char head[64];
+	snprintf(head, sizeof(head), "a=T,f=100,q=2,c=%d,r=%d", c, r);
+	kitty_chunks(out, head, data, len);
+}
+
+/* transmits without displaying, gfx_kitty_place shows it */
+void gfx_kitty_send(Buf *out, const void *data, size_t len, unsigned id)
+{
+	char head[64];
+	snprintf(head, sizeof(head), "a=t,f=100,q=2,i=%u", id);
+	kitty_chunks(out, head, data, len);
+}
+
+/* places a transmitted image at the cursor, y and h select a band of source pixel rows when h > 0 */
+void gfx_kitty_place(Buf *out, unsigned id, unsigned pid, int c, int r, int y, int h)
+{
+	buf_printf(out, "\x1b_Ga=p,q=2,C=1,i=%u,p=%u,c=%d,r=%d", id, pid, c, r);
+	if (h > 0)
+		buf_printf(out, ",y=%d,h=%d", y, h);
+	buf_puts(out, "\x1b\\");
+}
+
+/* removes all placements but keeps the image data */
+void gfx_kitty_hide(Buf *out)
+{
+	buf_puts(out, "\x1b_Ga=d,d=a,q=2\x1b\\");
 }
 
 void gfx_kitty_clear(Buf *out)

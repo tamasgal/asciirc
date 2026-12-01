@@ -1,6 +1,7 @@
 #include "app.h"
 #include "files.h"
 #include "http.h"
+#include "preview.h"
 #include "ui.h"
 #include "util.h"
 
@@ -31,6 +32,7 @@ static void line_free(Line *ln)
 	for (size_t i = 0; i < ln->natts; i++) {
 		free(ln->atts[i].name);
 		free(ln->atts[i].link);
+		free(ln->atts[i].thumb);
 		free(ln->atts[i].mime);
 	}
 	free(ln->atts);
@@ -351,6 +353,8 @@ static void describe_attachments(Line *ln, Buf *b, const Json *m)
 			Attachment *at = &ln->atts[ln->natts++];
 			at->name = ui_sanitize(title ? title : path_base(link));
 			at->link = xstrdup(link);
+			const char *thumb = json_get_str(a, "image_url");
+			at->thumb = thumb && *thumb ? xstrdup(thumb) : NULL;
 			at->mime = mime ? ui_sanitize(mime) : NULL;
 			at->size = (long long)size;
 			at->width = (int)json_num(json_path(a, "image_dimensions.width"), 0);
@@ -1135,6 +1139,12 @@ void app_init(App *app)
 	buf_init(&app->view_data);
 	app->view_w = 0;
 	app->view_h = 0;
+	app->preview_rows = 0;
+	app->previews = NULL;
+	app->npreviews = 0;
+	app->preview_ids = 0;
+	app->preview_frame = 0;
+	app->preview_flush = 0;
 	Window *st = win_new(app, NULL, NULL, "(status)", 0);
 	st->history_loaded = 1;
 }
@@ -1170,6 +1180,9 @@ void app_free(App *app)
 	upload_cancel(app);
 	buf_free(&app->paste);
 	view_free(app);
+	for (size_t i = 0; i < app->npreviews; i++)
+		preview_free(app->previews[i]);
+	free(app->previews);
 	free(app->downloads);
 	for (int i = 0; i < app->input.nhistory; i++)
 		free(app->input.history[i]);
