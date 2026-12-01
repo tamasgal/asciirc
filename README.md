@@ -71,6 +71,7 @@ Options:
 - `nicks = name` shows real names, `nicks = username` shows usernames
 - `downloads`: where attachments are saved, default `~/Downloads`
 - `images`: `auto` (default), `iterm`, `kitty` or `off`, how images are shown in the terminal
+- `previews`: maximum height in rows of the inline image previews below messages, default 8, `0` turns them off
 - `highlight`: comma separated keywords that highlight a message like a mention. Case does not matter and only whole words match. At the top they apply to all servers, in a `[name]` section only to that server, in addition to the global ones. Your username always highlights. Can be given several times
 
 `./asciirc -S work` connects to the `[work]` server only.
@@ -110,7 +111,7 @@ Files:
 
 - `/upload file... [description]` uploads files to the current room, or to the thread of a selected reply. `Tab` completes paths
 - Dropping a file on the terminal (Terminal.app, iTerm2, Ghostty, kitty and others that support bracketed paste) asks `Upload file to #room? y/n`. If the input already starts with `/upload`, the dropped path is inserted instead, so a description can follow
-- Attachments show as `[file] name (size, type)`. Select the message with `Ctrl+R` and press `o`: images are shown in the terminal (iTerm2 and WezTerm via the iTerm2 image protocol, kitty and Ghostty via the kitty graphics protocol, other formats than PNG are converted with `sips` on macOS there). In the image view `n` / `p` switch between the attachments of the message, `d` saves, `o` opens it in the system viewer, `q` closes. Other files, or images in terminals without graphics (Terminal.app, tmux), are saved to the downloads directory and opened with `open` / `xdg-open`. The client downloads with its own credentials, so no browser session is needed
+- Attachments show as `[file] name (size, type)`. In terminals with image support, image attachments get an inline preview below the message (the server's thumbnail when it has one), downloaded in the background one at a time while they are on screen. Select the message with `Ctrl+R` and press `o`: images are shown in the terminal (iTerm2 and WezTerm via the iTerm2 image protocol, kitty and Ghostty via the kitty graphics protocol, other formats than PNG are converted with `sips` on macOS there). In the image view `n` / `p` switch between the attachments of the message, `d` saves, `o` opens it in the system viewer, `q` closes. Other files, or images in terminals without graphics (Terminal.app, tmux), are saved to the downloads directory and opened with `open` / `xdg-open`. The client downloads with its own credentials, so no browser session is needed
 
 Commands: `/join #channel`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/quit`.
 
