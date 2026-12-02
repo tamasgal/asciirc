@@ -393,7 +393,9 @@ static void handle_key(App *app, const Key *k)
 	case K_ALT: {
 		static const char *keys = "1234567890qwertyuio";
 		const char *p = k->c ? strchr(keys, k->c) : NULL;
-		if (p)
+		if (k->c == 'a')
+			app_jump_activity(app);
+		else if (p)
 			app_switch(app, (size_t)(p - keys));
 		break;
 	}

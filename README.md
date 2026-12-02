@@ -91,7 +91,7 @@ Type `/help` inside the client for commands. `./asciirc -h` lists the command li
 Windows:
 
 - `Ctrl+G` go to a window: type a number or part of a name (`work/gen` for a server), `Tab` cycles matches, `Enter` switches
-- `Ctrl+X` jump to the next window with unread messages
+- `Ctrl+X` or `Alt+A` jump to the next window with unread messages
 - The `[Act: ...]` list in the status bar shows windows with activity: mentions, direct messages and highlight keywords first in the highlight colour, then windows with new messages in bold, then windows with only joins and other events dimmed. The number in brackets counts unread messages
 - When you switch to a window with unread messages, a `-- new messages ---` line marks where you left off
 - `Ctrl+N` / `Ctrl+P` next / previous window
@@ -104,6 +104,7 @@ Messages:
 - `r` or `Enter` reply in its thread, `Esc` cancels the reply
 - `+` react: type an emoji name, `Tab` cycles matches, `Enter` sends, the same emoji again removes it
 - `Tab` completes @mentions
+- `Ctrl+C` clears the input
 - `Ctrl+O` (or `Ctrl+M` in terminals with the kitty keyboard protocol) opens the input in `$EDITOR` (default `vi`) to write a longer message. Save and quit to put it into the input, `Enter` sends it. Quitting without saving keeps the input as it was
 - Pasted text with several lines stays in the input (newlines show as `^J`) and is sent as one message
 

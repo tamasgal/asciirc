@@ -2039,6 +2039,7 @@ int ui_input_key(Input *in, const Key *k)
 		case 'd': delete_range(in, in->cur, next_pos(in, in->cur)); return 1;
 		case 'k': delete_range(in, in->cur, in->len); return 1;
 		case 'u': delete_range(in, 0, in->cur); return 1;
+		case 'c': ui_input_set(in, ""); in->hpos = in->nhistory; return 1;
 		case 'w': {
 			size_t p = in->cur;
 			while (p > 0 && (in->text[p - 1] == ' ' || in->text[p - 1] == '\n'))
