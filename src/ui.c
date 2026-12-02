@@ -95,6 +95,8 @@ int ui_init(void)
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_winch;
+	/* a blocking REST read must not fail on a resize, poll in the run loop is still interrupted */
+	sa.sa_flags = SA_RESTART;
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGWINCH, &sa, NULL);
 	return 0;

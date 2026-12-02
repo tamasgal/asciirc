@@ -1756,6 +1756,12 @@ void app_start(App *app)
 		if (load_subscriptions(app, srv, 1) == 0) {
 			load_topics(app, srv);
 			srv_msg(srv, LINE_INFO, "%zu rooms, %zu windows open", srv->nsubs, app->nwins - before);
+		} else {
+			if (srv->log.dir)
+				subs_from_log(app, srv);
+			srv->subs_stale = 1;
+			srv_msg(srv, LINE_INFO, "%zu windows from the local history, loading the rooms again when connected",
+				app->nwins - before);
 		}
 	}
 	app_ddp_tick(app);
