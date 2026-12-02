@@ -1309,6 +1309,44 @@ static int draw_activity(App *app, Buf *s, int avail)
 	return used;
 }
 
+/* gap fill, download queue and full history progress of all servers */
+static void sync_status(const App *app, char *out, size_t n)
+{
+	size_t fill_total = 0, fill_done = 0, files = 0;
+	long long have = 0, total = 0;
+	int filling = 0, open = 0, paused = 0;
+	for (size_t i = 0; i < app->nservers; i++) {
+		const Server *srv = app->servers[i];
+		const ChatLog *log = &srv->log;
+		if (!log->dir)
+			continue;
+		if (srv->rc.state == DDP_READY && log->fill_next < log->nrooms && log->fill_total > 0) {
+			filling = 1;
+			fill_total += log->fill_total;
+			fill_done += log->fill_done < log->fill_total ? log->fill_done : log->fill_total;
+		}
+		files += log->nfiles;
+		chatlog_progress(log, &have, &total, &open);
+		if (srv->rc.state != DDP_READY)
+			paused = 1;
+	}
+	Buf b;
+	buf_init(&b);
+	if (filling)
+		buf_printf(&b, "sync %zu/%zu", fill_done, fill_total);
+	if (files)
+		buf_printf(&b, "%sfiles %zu", b.len ? " " : "", files);
+	if (app->backfill && total > 0 && open > 0) {
+		int pct = (int)(have * 100 / total);
+		buf_printf(&b, "%shistory %d%%%s", b.len ? " " : "", pct > 99 ? 99 : pct, paused ? " paused" : "");
+	}
+	if (b.len)
+		snprintf(out, n, "[%s]", b.data);
+	else if (n)
+		out[0] = '\0';
+	buf_free(&b);
+}
+
 static void draw_status(App *app, Buf *out, int row)
 {
 	Window *w = app->wins[app->cur];
@@ -1391,7 +1429,10 @@ static void draw_status(App *app, Buf *out, int row)
 		buf_putc(&hint, ']');
 		style(&hint, theme->bar);
 	}
-	int reserved = (w->scroll > 0 ? 11 : 0) + (hw > 0 ? hw + 1 : 0);
+	char sync[128];
+	sync_status(app, sync, sizeof(sync));
+	int yw = (int)strlen(sync);
+	int reserved = (w->scroll > 0 ? 11 : 0) + (hw > 0 ? hw + 1 : 0) + (yw > 0 ? yw + 1 : 0);
 	sw += draw_activity(app, &s, cols - sw - reserved);
 	if (w->scroll > 0) {
 		buf_puts(&s, "-- more -- ");
@@ -1400,6 +1441,15 @@ static void draw_status(App *app, Buf *out, int row)
 	if (hw > 0 && sw + hw <= cols) {
 		buf_append(&s, hint.data, hint.len);
 		sw += hw;
+	}
+	if (yw > 0 && sw + 1 + yw <= cols) {
+		char dim[256];
+		snprintf(dim, sizeof(dim), "%s;2", theme->bar);
+		put_spaces(&s, cols - sw - yw);
+		style(&s, dim);
+		buf_puts(&s, sync);
+		style(&s, theme->bar);
+		sw = cols;
 	}
 
 	if (sw > cols) {
@@ -1505,7 +1555,9 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 		sel = hit;
 	size_t sel_lo = 0, sel_hi = 0;
 	RowList all = { NULL, 0, 0, NULL, 0 };
+	size_t rendered = 0;
 	for (size_t i = w->nlines; i > 0 && (all.n < (size_t)(height + w->scroll) || (sel && (i >= sel || *reveal))); i--) {
+		rendered++;
 		RowList one = { NULL, 0, 0, NULL, 0 };
 		render_line(app, srv, &w->lines[i - 1], cols, &one, i == sel);
 		if (i == sel) {
@@ -1538,6 +1590,7 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 		else if ((int)sel_hi > w->scroll + height)
 			w->scroll = (int)sel_hi - height;
 	}
+	w->want_older = rendered == w->nlines && w->scroll > 0 && total <= height + w->scroll;
 	if (w->scroll > 0 && total < height + w->scroll)
 		w->scroll = total > height ? total - height : 0;
 	*reveal = 0;

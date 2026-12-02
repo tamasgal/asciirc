@@ -1,4 +1,5 @@
 #include "app.h"
+#include "fetcher.h"
 #include "files.h"
 #include "http.h"
 #include "preview.h"
@@ -14,6 +15,10 @@
 
 #define MAX_LINES 5000
 #define HISTORY_COUNT 50
+#define LOG_LOAD 1000
+/* the server's unread count already includes the message, raise the activity only */
+#define NOTIFY_COUNTED 2
+#define BACKFILL_MAX_DELAY 600000
 #define RECONNECT_MAX 60
 #define PING_IDLE 30000
 #define PING_TIMEOUT 15000
@@ -181,7 +186,7 @@ static void win_append(App *app, Window *w, Line *ln, int notify)
 		if (w != current(app)) {
 			if (a > w->activity)
 				w->activity = a;
-			if (a >= ACT_MSG)
+			if (a >= ACT_MSG && notify != NOTIFY_COUNTED)
 				w->unread++;
 		}
 		if (a >= ACT_MSG && w->rid)
@@ -448,7 +453,7 @@ static char *thread_context(App *app, Window *w, const char *tmid, const Json *s
 	for (size_t i = 0; i < srv->ntctx; i++)
 		if (strcmp(srv->tctx_id[i], tmid) == 0)
 			return srv->tctx_text[i] ? xstrdup(srv->tctx_text[i]) : NULL;
-	if (srv->tctx_budget == 0)
+	if (srv->tctx_budget == 0 || srv->rc.offline)
 		return NULL;
 	if (srv->tctx_budget > 0)
 		srv->tctx_budget--;
@@ -619,8 +624,57 @@ static void line_update(Line *old, Line *ln)
 	ln->natts = tmp.natts;
 }
 
+/* DM logs carry the display name too, a bare username is hard to recognize */
+static LogRoom *log_sub_room(Server *srv, const Subscription *sub)
+{
+	LogRoom *r;
+	if (!sub->fname || strcmp(sub->fname, sub->name) == 0) {
+		r = chatlog_room(&srv->log, sub->rid, sub->name);
+	} else {
+		Buf b;
+		buf_init(&b);
+		buf_printf(&b, "%s (%s)", sub->name, sub->fname);
+		r = chatlog_room(&srv->log, sub->rid, b.data);
+		buf_free(&b);
+	}
+	if (r) {
+		r->type = sub->type;
+		r->open = sub->open;
+		chatlog_set_str(&r->name, sub->name);
+		chatlog_set_str(&r->fname, sub->fname);
+	}
+	return r;
+}
+
+static LogRoom *log_room(Server *srv, const char *rid)
+{
+	if (!srv->log.dir || !rid)
+		return NULL;
+	LogRoom *r = chatlog_find(&srv->log, rid);
+	if (r)
+		return r;
+	for (size_t i = 0; i < srv->nsubs; i++)
+		if (strcmp(srv->subs[i].rid, rid) == 0)
+			return log_sub_room(srv, &srv->subs[i]);
+	return chatlog_room(&srv->log, rid, NULL);
+}
+
+static void log_msg(Server *srv, const char *rid, const Json *m)
+{
+	LogRoom *r = log_room(srv, rid);
+	if (r && chatlog_append(&srv->log, r, m, 0) > 0)
+		r->count++;
+}
+
+static void log_batch(Server *srv, const char *rid, const Json *msgs)
+{
+	for (size_t i = 0; i < json_len(msgs); i++)
+		log_msg(srv, rid, json_at(msgs, i));
+}
+
 static void add_message(App *app, Window *w, const Json *m, int notify)
 {
+	log_msg(w->srv, w->rid, m);
 	Line ln;
 	if (msg_to_line(app, m, w, &ln, NULL) < 0)
 		return;
@@ -635,6 +689,8 @@ static void add_message(App *app, Window *w, const Json *m, int notify)
 			return;
 		}
 	}
+	if (notify && w->unread_sync && chatlog_ts(json_get(m, "ts")) <= w->unread_sync)
+		notify = NOTIFY_COUNTED;
 	win_append(app, w, &ln, notify);
 }
 
@@ -652,10 +708,18 @@ static void merge_history(App *app, Window *w, const Json *msgs);
 
 static void load_history(App *app, Window *w)
 {
+	int first = !w->history_loaded;
 	w->history_loaded = 1;
 	const char *ep = history_endpoint(w->type);
 	if (!w->rid || !ep)
 		return;
+	if (first) {
+		LogRoom *r = log_room(w->srv, w->rid);
+		Json *local = r ? chatlog_read(&w->srv->log, r, LOG_LOAD) : NULL;
+		if (local)
+			merge_history(app, w, local);
+		json_free(local);
+	}
 	Buf params;
 	buf_init(&params);
 	buf_puts(&params, "[");
@@ -663,7 +727,7 @@ static void load_history(App *app, Window *w)
 	buf_printf(&params, ",null,%d,null]", HISTORY_COUNT);
 	w->history_call = rc_ddp_call(&w->srv->rc, "loadHistory", params.data);
 	buf_free(&params);
-	if (w->history_call)
+	if (w->history_call || w->srv->rc.offline)
 		return;
 	Buf path;
 	buf_init(&path);
@@ -677,6 +741,7 @@ static void load_history(App *app, Window *w)
 		app_error(app, w, "Could not load history: %s", e.err);
 		return;
 	}
+	log_batch(w->srv, w->rid, json_get(j, "messages"));
 	merge_history(app, w, json_get(j, "messages"));
 	json_free(j);
 }
@@ -728,6 +793,8 @@ static void merge_history(App *app, Window *w, const Json *msgs)
 
 static void mark_read(Window *w)
 {
+	if (w->rid && w->srv->rc.offline)
+		return;
 	w->needs_read = 0;
 	if (!w->rid)
 		return;
@@ -885,17 +952,28 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 	}
 	json_free(j);
 	qsort(srv->subs, srv->nsubs, sizeof(*srv->subs), sub_cmp);
+	for (size_t i = 0; i < srv->nsubs && srv->log.dir; i++)
+		log_sub_room(srv, &srv->subs[i]);
+	if (srv->subs_stale)
+		initial = 1;
+	srv->subs_stale = 0;
 
 	for (size_t i = 0; i < srv->nsubs; i++) {
 		Subscription *s = &srv->subs[i];
-		if (!s->open || win_by_rid(app, srv, s->rid))
+		Window *w = win_by_rid(app, srv, s->rid);
+		if (!w && s->open)
+			w = open_window(app, srv, s->rid, s->name, s->type);
+		else if (!initial)
 			continue;
-		Window *w = open_window(app, srv, s->rid, s->name, s->type);
+		if (!w)
+			continue;
 		if (s->ls)
 			w->seen = s->ls;
 		if (initial && (s->unread > 0 || s->mentions > 0)) {
-			w->activity = s->mentions > 0 || s->type == 'd' ? ACT_HIGHLIGHT : ACT_MSG;
-			w->unread = s->unread;
+			if (w != current(app)) {
+				w->activity = s->mentions > 0 || s->type == 'd' ? ACT_HIGHLIGHT : ACT_MSG;
+				w->unread = s->unread;
+			}
 			w->needs_read = 1;
 		}
 	}
@@ -903,6 +981,41 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 		if (app->wins[i]->srv == srv)
 			label_window(app, app->wins[i]);
 	return 0;
+}
+
+/* the rooms of the last session, so the windows are there while the server cannot be reached */
+static void subs_from_log(App *app, Server *srv)
+{
+	ChatLog *log = &srv->log;
+	free_subs(srv);
+	srv->subs = xcalloc(log->nrooms ? log->nrooms : 1, sizeof(*srv->subs));
+	for (size_t i = 0; i < log->nrooms; i++) {
+		const LogRoom *r = &log->rooms[i];
+		if (!r->type || !r->name)
+			continue;
+		Subscription *sub = &srv->subs[srv->nsubs++];
+		sub->rid = xstrdup(r->rid);
+		sub->name = xstrdup(r->name);
+		sub->fname = r->fname ? xstrdup(r->fname) : NULL;
+		sub->type = r->type;
+		sub->open = r->open;
+	}
+	qsort(srv->subs, srv->nsubs, sizeof(*srv->subs), sub_cmp);
+	srv->subs_stale = 1;
+	for (size_t i = 0; i < srv->nsubs; i++) {
+		Subscription *s = &srv->subs[i];
+		if (!s->open || win_by_rid(app, srv, s->rid))
+			continue;
+		Window *w = open_window(app, srv, s->rid, s->name, s->type);
+		const LogRoom *r = chatlog_find(log, s->rid);
+		if (w->type != 'd' && r && r->topic) {
+			free(w->topic);
+			w->topic = ui_sanitize(r->topic);
+		}
+	}
+	for (size_t i = 0; i < app->nwins; i++)
+		if (app->wins[i]->srv == srv)
+			label_window(app, app->wins[i]);
 }
 
 static void load_topics(App *app, Server *srv)
@@ -918,7 +1031,15 @@ static void load_topics(App *app, Server *srv)
 		const Json *r = json_at(upd, i);
 		const char *id = json_get_str(r, "_id");
 		const char *topic = json_get_str(r, "topic");
+		LogRoom *lr = id ? chatlog_find(&srv->log, id) : NULL;
+		if (lr) {
+			const Json *lm = json_get(r, "lm");
+			lr->lm = lm ? chatlog_ts(lm) : 0;
+			lr->msgs = (long long)json_num(json_get(r, "msgs"), 0);
+		}
 		Window *w = id ? win_by_rid(app, srv, id) : NULL;
+		if (lr && lr->type != 'd')
+			chatlog_set_str(&lr->topic, topic);
 		if (w && w->type != 'd' && topic) {
 			free(w->topic);
 			w->topic = ui_sanitize(topic);
@@ -944,6 +1065,8 @@ static void sync_unread(App *app, Window *w, const Json *sub)
 	if (!unread || unread->type != JSON_NUMBER)
 		return;
 	w->unread = (int)unread->num;
+	const Json *upd = json_get(sub, "_updatedAt");
+	w->unread_sync = upd ? chatlog_ts(upd) : now_ms();
 	if (w->unread == 0 && !json_bool(json_get(sub, "alert"))) {
 		w->activity = ACT_NONE;
 		w->needs_read = 0;
@@ -968,8 +1091,10 @@ static void on_stream(void *ctx, const char *coll, const char *event, const Json
 		if (!w) {
 			load_subscriptions(app, srv, 0);
 			w = win_by_rid(app, srv, rid);
-			if (!w)
+			if (!w) {
+				log_msg(srv, rid, m);
 				return;
+			}
 		}
 		add_message(app, w, m, 1);
 	} else if (strcmp(coll, "stream-notify-user") == 0) {
@@ -989,6 +1114,9 @@ static void on_stream(void *ctx, const char *coll, const char *event, const Json
 			const char *id = json_get_str(obj, "_id");
 			Window *w = id ? win_by_rid(app, srv, id) : NULL;
 			const char *topic = json_get_str(obj, "topic");
+			LogRoom *lr = id && topic ? chatlog_find(&srv->log, id) : NULL;
+			if (lr && lr->type != 'd')
+				chatlog_set_str(&lr->topic, topic);
 			if (w && topic && (!w->topic || strcmp(w->topic, topic) != 0)) {
 				free(w->topic);
 				w->topic = ui_sanitize(topic);
@@ -1001,6 +1129,202 @@ static void on_stream(void *ctx, const char *coll, const char *event, const Json
 static void on_status(void *ctx, int is_error, const char *text)
 {
 	srv_msg(ctx, is_error ? LINE_ERROR : LINE_INFO, "%s", text);
+}
+
+static int needs_fill(const LogRoom *r)
+{
+	return r->lm < 0 || r->lm > r->synced;
+}
+
+static unsigned history_page(Server *srv, const char *rid, long long end)
+{
+	Buf p;
+	buf_init(&p);
+	buf_puts(&p, "[");
+	buf_json_str(&p, rid);
+	if (end > 0)
+		buf_printf(&p, ",{\"$date\":%lld}", end);
+	else
+		buf_puts(&p, ",null");
+	buf_printf(&p, ",%d,null]", LOG_PAGE);
+	unsigned id = rc_ddp_call(&srv->rc, "loadHistory", p.data);
+	buf_free(&p);
+	return id;
+}
+
+/* gap fill: one loadHistory at a time, paging back from now until the room's synced time is reached */
+static void fill_step(Server *srv)
+{
+	ChatLog *log = &srv->log;
+	if (!log->dir || log->fill_call || srv->rc.state != DDP_READY)
+		return;
+	for (; log->fill_next < log->nrooms; log->fill_next++, log->fill_end = 0) {
+		LogRoom *r = &log->rooms[log->fill_next];
+		if (r->filled)
+			continue;
+		if (needs_fill(r)) {
+			log->fill_call = history_page(srv, r->rid, log->fill_end);
+			return;
+		}
+		r->filled = 1;
+		if (r->lm == 0 && r->synced == 0) {
+			r->done = 1;
+			r->synced = log->ready_at;
+		}
+	}
+	chatlog_save(log);
+	srv->app->dirty = 1;
+}
+
+static void fill_result(Server *srv, const Json *result, const char *error)
+{
+	App *app = srv->app;
+	ChatLog *log = &srv->log;
+	log->fill_call = 0;
+	if (log->fill_next >= log->nrooms)
+		return;
+	int more = 0;
+	if (error) {
+		srv_msg(srv, LINE_ERROR, "Could not fetch missed messages: %s", error);
+	} else {
+		const Json *msgs = json_get(result, "messages");
+		size_t n = json_len(msgs);
+		log_batch(srv, log->rooms[log->fill_next].rid, msgs);
+		LogRoom *r = &log->rooms[log->fill_next];
+		Window *w = win_by_rid(app, srv, r->rid);
+		if (w && w->history_loaded && n > 0)
+			merge_history(app, w, msgs);
+		long long oldest = n ? chatlog_ts(json_get(json_at(msgs, n - 1), "ts")) : 0;
+		if (r->synced == 0) {
+			if (n > 0)
+				r->oldest = oldest;
+			if (n < LOG_PAGE)
+				r->done = 1;
+		} else if (n >= LOG_PAGE && oldest > r->synced && (log->fill_end == 0 || oldest < log->fill_end)) {
+			log->fill_end = oldest;
+			more = 1;
+		}
+		if (!more) {
+			r->synced = log->ready_at;
+			r->filled = 1;
+		}
+	}
+	if (!more) {
+		log->fill_next++;
+		log->fill_end = 0;
+		log->fill_done++;
+		chatlog_save(log);
+	}
+	app->dirty = 1;
+	fill_step(srv);
+}
+
+static void log_start(Server *srv)
+{
+	ChatLog *log = &srv->log;
+	if (!log->dir)
+		return;
+	log->ready_at = now_ms();
+	log->fill_next = 0;
+	log->fill_end = 0;
+	log->fill_call = 0;
+	log->fill_total = 0;
+	log->fill_done = 0;
+	log->back_call = 0;
+	log->back_at = 0;
+	log->back_delay = srv->app->backfill_delay;
+	for (size_t i = 0; i < log->nrooms; i++) {
+		log->rooms[i].filled = 0;
+		if (needs_fill(&log->rooms[i]))
+			log->fill_total++;
+	}
+	for (size_t i = 0; i < log->nfiles; i++)
+		log->files[i].failed = 0;
+	fill_step(srv);
+}
+
+/* rooms that were complete when the connection came up stayed complete through realtime until upto */
+static void log_stop(Server *srv, long long upto)
+{
+	ChatLog *log = &srv->log;
+	if (!log->dir)
+		return;
+	for (size_t i = 0; i < log->nrooms; i++) {
+		LogRoom *r = &log->rooms[i];
+		if (r->filled && upto > r->synced)
+			r->synced = upto;
+		r->filled = 0;
+	}
+	log->fill_call = 0;
+	log->back_call = 0;
+	log->fill_next = log->nrooms;
+	chatlog_save(log);
+}
+
+static long backfill_room(const ChatLog *log)
+{
+	long best = -1;
+	for (size_t i = 0; i < log->nrooms; i++) {
+		const LogRoom *r = &log->rooms[i];
+		if (r->done || r->synced == 0 || r->oldest <= 0)
+			continue;
+		if (best < 0 || r->lm > log->rooms[best].lm)
+			best = (long)i;
+	}
+	return best;
+}
+
+static int backfill_ready(const App *app, const Server *srv)
+{
+	const ChatLog *log = &srv->log;
+	return app->backfill && log->dir && srv->rc.state == DDP_READY && !log->fill_call && log->fill_next >= log->nrooms &&
+	       !log->back_call;
+}
+
+static void backfill_step(App *app, Server *srv)
+{
+	ChatLog *log = &srv->log;
+	if (!backfill_ready(app, srv) || now_ms() < log->back_at)
+		return;
+	long i = backfill_room(log);
+	if (i < 0)
+		return;
+	log->back_room = (size_t)i;
+	log->back_call = history_page(srv, log->rooms[i].rid, log->rooms[i].oldest);
+}
+
+static void backfill_result(Server *srv, const Json *result, const char *error)
+{
+	App *app = srv->app;
+	ChatLog *log = &srv->log;
+	log->back_call = 0;
+	if (log->back_room >= log->nrooms)
+		return;
+	if (error) {
+		log->back_delay = log->back_delay * 2 < BACKFILL_MAX_DELAY ? log->back_delay * 2 : BACKFILL_MAX_DELAY;
+		log->back_at = now_ms() + log->back_delay;
+		srv_msg(srv, LINE_ERROR, "History download paused for %llds: %s", log->back_delay / 1000, error);
+		return;
+	}
+	log->back_delay = app->backfill_delay;
+	LogRoom *r = &log->rooms[log->back_room];
+	const Json *msgs = json_get(result, "messages");
+	size_t n = json_len(msgs);
+	long long oldest = r->oldest;
+	for (size_t i = 0; i < n; i++) {
+		const Json *m = json_at(msgs, i);
+		if (chatlog_append(log, r, m, 1) > 0)
+			r->count++;
+		long long ts = chatlog_ts(json_get(m, "ts"));
+		if (ts > 0 && ts < oldest)
+			oldest = ts;
+	}
+	if (n < LOG_PAGE || oldest >= r->oldest)
+		r->done = 1;
+	r->oldest = oldest;
+	chatlog_save(log);
+	log->back_at = now_ms() + log->back_delay;
+	app->dirty = 1;
 }
 
 static void on_ready(void *ctx)
@@ -1023,13 +1347,22 @@ static void on_ready(void *ctx)
 				app_info(app, app->wins[i], "Reconnected after %s offline", dur);
 		srv->lost_at = 0;
 	}
-	if (srv->ever_ready) {
+	int again = srv->ever_ready || srv->subs_stale;
+	if (again)
 		load_subscriptions(app, srv, 0);
-		for (size_t i = 0; i < app->nwins; i++)
-			if (app->wins[i]->srv == srv && app->wins[i]->history_loaded)
-				load_history(app, app->wins[i]);
+	if (again || srv->log.dir)
+		load_topics(app, srv);
+	for (size_t i = 0; i < app->nwins; i++) {
+		Window *w = app->wins[i];
+		if (w->srv != srv)
+			continue;
+		w->older_done = 0;
+		w->older_call = 0;
+		if (again && w->history_loaded)
+			load_history(app, w);
 	}
 	srv->ever_ready = 1;
+	log_start(srv);
 }
 
 static void names_result(App *app, Window *w, const Json *result);
@@ -1038,6 +1371,14 @@ static void on_result(void *ctx, unsigned id, const Json *result, const char *er
 {
 	Server *srv = ctx;
 	App *app = srv->app;
+	if (id && id == srv->log.fill_call) {
+		fill_result(srv, result, error);
+		return;
+	}
+	if (id && id == srv->log.back_call) {
+		backfill_result(srv, result, error);
+		return;
+	}
 	for (size_t i = 0; i < app->nwins; i++) {
 		Window *w = app->wins[i];
 		if (w->srv != srv || !id)
@@ -1050,18 +1391,66 @@ static void on_result(void *ctx, unsigned id, const Json *result, const char *er
 				names_result(app, w, result);
 			return;
 		}
+		if (w->older_call == id) {
+			w->older_call = 0;
+			size_t had = w->nlines;
+			if (error) {
+				app_error(app, w, "Could not load older messages: %s", error);
+			} else {
+				log_batch(srv, w->rid, json_get(result, "messages"));
+				merge_history(app, w, json_get(result, "messages"));
+			}
+			if (w->nlines == had)
+				w->older_done = 1;
+			return;
+		}
 		if (w->history_call != id)
 			continue;
 		w->history_call = 0;
 		if (error)
 			app_error(app, w, "Could not load history: %s", error);
-		else
+		else {
+			log_batch(srv, w->rid, json_get(result, "messages"));
 			merge_history(app, w, json_get(result, "messages"));
+		}
 		return;
 	}
 }
 
 static const RcHandlers handlers = { on_stream, on_status, on_ready, on_result };
+
+int app_older_pending(const App *app)
+{
+	const Window *w = app->wins[app->cur];
+	return w->want_older && w->rid && w->history_loaded && !w->older_done && !w->older_call && !w->history_call;
+}
+
+/* the page before the first line of the current window: from the local history, else from the server */
+void app_load_older(App *app)
+{
+	Window *w = current(app);
+	int pending = app_older_pending(app);
+	w->want_older = 0;
+	if (!pending)
+		return;
+	time_t first = 0;
+	for (size_t i = 0; i < w->nlines && !first; i++)
+		if (w->lines[i].msgid)
+			first = w->lines[i].ts;
+	long long before = first ? ((long long)first + 1) * 1000 : 1LL << 62;
+	LogRoom *r = log_room(w->srv, w->rid);
+	Json *a = r ? chatlog_read_before(&w->srv->log, r, before, LOG_PAGE) : NULL;
+	size_t had = w->nlines;
+	if (a)
+		merge_history(app, w, a);
+	json_free(a);
+	if (w->nlines > had)
+		return;
+	if (w->srv->rc.state == DDP_READY)
+		w->older_call = history_page(w->srv, w->rid, first ? before : 0);
+	if (!w->older_call)
+		w->older_done = 1;
+}
 
 static void schedule_reconnect(Server *srv)
 {
@@ -1075,6 +1464,10 @@ static void schedule_reconnect(Server *srv)
 static void connection_lost(Server *srv, const char *why)
 {
 	App *app = srv->app;
+	for (size_t i = 0; i < app->nwins; i++)
+		if (app->wins[i]->srv == srv)
+			app->wins[i]->older_call = 0;
+	log_stop(srv, srv->rc.last_recv - 5000);
 	rc_ddp_disconnect(&srv->rc);
 	srv_msg(srv, LINE_ERROR, "Realtime connection %s", why);
 	if (srv->ever_ready && !srv->lost_at) {
@@ -1085,6 +1478,44 @@ static void connection_lost(Server *srv, const char *why)
 	}
 	schedule_reconnect(srv);
 	app->dirty = 1;
+}
+
+static void logged_in(Server *srv)
+{
+	Buf b;
+	buf_init(&b);
+	base_url(&srv->rc.url, &b);
+	srv_msg(srv, LINE_INFO, "Logged in to %s as %s", b.data, srv->rc.username);
+	buf_free(&b);
+	chatlog_set_user(&srv->log, srv->rc.username);
+	if (srv->password) {
+		memset(srv->password, 0, strlen(srv->password));
+		free(srv->password);
+		srv->password = NULL;
+	}
+}
+
+/* the login that failed at startup because the server could not be reached */
+static int srv_login(Server *srv)
+{
+	App *app = srv->app;
+	Err e;
+	int r = rc_login(&srv->rc, srv->login_user, srv->password, e.err, sizeof(e.err));
+	if (r == 0) {
+		logged_in(srv);
+		for (size_t i = 0; i < app->npreviews; i++)
+			if (app->previews[i]->srv == srv && app->previews[i]->state == PREVIEW_FAILED)
+				app->previews[i]->state = PREVIEW_PENDING;
+		return 0;
+	}
+	if (r == RC_REFUSED) {
+		srv_msg(srv, LINE_ERROR, "Login failed: %s", e.err);
+		srv->reconnect_at = -1;
+		return -1;
+	}
+	srv_msg(srv, LINE_ERROR, "Server not reachable: %s", e.err);
+	schedule_reconnect(srv);
+	return -1;
 }
 
 void app_ddp_tick(App *app)
@@ -1105,13 +1536,18 @@ void app_ddp_tick(App *app)
 		if (srv->rc.state != DDP_OFFLINE || srv->reconnect_at < 0 || now_ms() < srv->reconnect_at)
 			continue;
 		Err e;
-		srv_msg(srv, LINE_INFO, "Connecting to realtime API");
 		app->dirty = 1;
+		if (srv->rc.offline && srv_login(srv) < 0)
+			continue;
+		srv_msg(srv, LINE_INFO, "Connecting to realtime API");
 		if (rc_ddp_connect(&srv->rc, e.err, sizeof(e.err)) < 0) {
 			srv_msg(srv, LINE_ERROR, "Realtime connection failed: %s", e.err);
 			schedule_reconnect(srv);
 		}
 	}
+	for (size_t i = 0; i < app->nservers; i++)
+		backfill_step(app, app->servers[i]);
+	fetch_tick(app);
 }
 
 void app_ddp_readable(App *app, Server *srv)
@@ -1135,7 +1571,13 @@ long long app_next_timer(const App *app)
 			t = rc->last_recv + PING_IDLE;
 		if (t >= 0 && (next < 0 || t < next))
 			next = t;
+		const Server *srv = app->servers[i];
+		if (backfill_ready(app, srv) && backfill_room(&srv->log) >= 0 && (next < 0 || srv->log.back_at < next))
+			next = srv->log.back_at;
 	}
+	long long f = fetch_timer(app);
+	if (f >= 0 && (next < 0 || f < next))
+		next = f;
 	return next;
 }
 
@@ -1192,12 +1634,26 @@ void app_init(App *app)
 	app->preview_ids = 0;
 	app->preview_frame = 0;
 	app->preview_flush = 0;
+	app->backfill = 0;
+	app->backfill_delay = 10000;
+	memset(&app->fetch, 0, sizeof(app->fetch));
+	app->fetch.fd = -1;
+	buf_init(&app->fetch.msg);
 	Window *st = win_new(app, NULL, NULL, "(status)", 0);
 	st->history_loaded = 1;
 }
 
 void app_free(App *app)
 {
+	fetch_stop(app);
+	for (size_t i = 0; i < app->nservers; i++) {
+		Server *srv = app->servers[i];
+		if (srv->rc.state == DDP_READY)
+			log_stop(srv, now_ms());
+		else
+			chatlog_save(&srv->log);
+		chatlog_free(&srv->log);
+	}
 	for (size_t i = 0; i < app->nwins; i++)
 		win_free(app->wins[i]);
 	free(app->wins);
@@ -1214,6 +1670,11 @@ void app_free(App *app)
 			free(srv->hl_words[k]);
 		free(srv->hl_words);
 		rc_free(&srv->rc);
+		if (srv->password)
+			memset(srv->password, 0, strlen(srv->password));
+		free(srv->password);
+		free(srv->login_user);
+		free(srv->down_err);
 		free(srv->name);
 		free(srv);
 	}
@@ -1274,10 +1735,22 @@ void app_start(App *app)
 	app_info(app, NULL, "Type /help for a list of commands, Ctrl+G or Ctrl+N/P to switch windows");
 	for (size_t i = 0; i < app->nservers; i++) {
 		Server *srv = app->servers[i];
-		buf_init(&b);
-		base_url(&srv->rc.url, &b);
-		srv_msg(srv, LINE_INFO, "Logged in to %s as %s", b.data, srv->rc.username);
-		buf_free(&b);
+		if (srv->rc.offline) {
+			buf_init(&b);
+			base_url(&srv->rc.url, &b);
+			srv_msg(srv, LINE_ERROR, "Server %s not reachable: %s", b.data, srv->down_err ? srv->down_err : "?");
+			buf_free(&b);
+			size_t before = app->nwins;
+			if (srv->log.dir)
+				subs_from_log(app, srv);
+			srv_msg(srv, LINE_INFO, "%zu windows from the local history, connecting in the background", app->nwins - before);
+			srv->lost_at = now_ms();
+			for (size_t k = before; k < app->nwins; k++)
+				app_error(app, app->wins[k], "Server not reachable, showing the local history");
+			schedule_reconnect(srv);
+			continue;
+		}
+		logged_in(srv);
 		size_t before = app->nwins;
 		if (load_subscriptions(app, srv, 1) == 0) {
 			load_topics(app, srv);
@@ -2010,6 +2483,42 @@ static void cmd_server(App *app, const char *arg)
 	app_error(app, current(app), "No server named %s, /server lists them", arg);
 }
 
+static void cmd_backfill(App *app, const char *arg)
+{
+	if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
+		app->backfill = arg[1] == 'n';
+		for (size_t i = 0; i < app->nservers; i++) {
+			app->servers[i]->log.back_at = 0;
+			app->servers[i]->log.back_delay = app->backfill_delay;
+		}
+		app->dirty = 1;
+	} else if (*arg) {
+		app_error(app, current(app), "Usage: /backfill [on|off]");
+		return;
+	}
+	int any = 0;
+	for (size_t i = 0; i < app->nservers; i++) {
+		Server *srv = app->servers[i];
+		ChatLog *log = &srv->log;
+		if (!log->dir)
+			continue;
+		any = 1;
+		long long have = 0, total = 0;
+		int open = 0;
+		chatlog_progress(log, &have, &total, &open);
+		size_t done = 0;
+		for (size_t k = 0; k < log->nrooms; k++)
+			done += log->rooms[k].done;
+		app_info(app, current(app), "[%s] %zu of %zu rooms complete, %lld of %lld messages, %zu files queued, logs in %s",
+			 srv->name, done, log->nrooms, have, total, log->nfiles, log->dir);
+	}
+	if (!any)
+		app_info(app, current(app), "History logging is off, set logs in the config to enable it");
+	else
+		app_info(app, current(app), "Downloading the full history is %s, one page every %llds", app->backfill ? "on" : "off",
+			 app->backfill_delay / 1000);
+}
+
 static void cmd_help(App *app)
 {
 	static const char *help[] = {
@@ -2029,6 +2538,7 @@ static void cmd_help(App *app)
 		"/upload file... [text]  upload files to the current room, Tab completes paths",
 		"/reconnect              reconnect the realtime connection",
 		"/server [name]          list servers, or pick the one for the status window",
+		"/backfill [on|off]      show the local history, or download the full history",
 		"/quit                   exit",
 		"Keys: Ctrl+G go to a window by number or name, Ctrl+X jump to activity,",
 		"      Ctrl+R select a message to reply in its thread (r) or react to it (+),",
@@ -2084,6 +2594,8 @@ static void run_command(App *app, const char *line)
 		cmd_clear(app);
 	else if (strcmp(cmd, "reconnect") == 0) {
 		Server *srv = cur_srv(app);
+		if (srv->rc.state == DDP_READY)
+			log_stop(srv, now_ms());
 		rc_ddp_disconnect(&srv->rc);
 		srv->reconnect_delay = 0;
 		srv->reconnect_at = 0;
@@ -2094,6 +2606,8 @@ static void run_command(App *app, const char *line)
 		app->quit = 1;
 	else if (strcmp(cmd, "upload") == 0)
 		cmd_upload(app, arg);
+	else if (strcmp(cmd, "backfill") == 0)
+		cmd_backfill(app, arg);
 	else if (strcmp(cmd, "help") == 0)
 		cmd_help(app);
 	else
@@ -2481,6 +2995,16 @@ static const Line *selected_line(App *app)
 static int fetch_attachment(App *app, const Attachment *at, Buf *out)
 {
 	Window *w = current(app);
+	Err e;
+	char *local = chatlog_file(&w->srv->log, at->link);
+	if (local) {
+		buf_init(out);
+		int r = read_whole(local, out, e.err, sizeof(e.err));
+		free(local);
+		if (r == 0)
+			return 0;
+		buf_free(out);
+	}
 	Buf msg;
 	buf_init(&msg);
 	if (at->size >= 0) {
@@ -2491,7 +3015,6 @@ static int fetch_attachment(App *app, const Attachment *at, Buf *out)
 	app_info(app, w, "Fetching %s%s...", at->name, msg.data ? msg.data : "");
 	buf_free(&msg);
 	ui_draw(app);
-	Err e;
 	buf_init(out);
 	if (rc_fetch(&w->srv->rc, at->link, out, e.err, sizeof(e.err)) < 0) {
 		app_error(app, w, "Could not fetch %s: %s", at->name, e.err);

@@ -343,3 +343,36 @@ int json_bool(const Json *v)
 {
 	return v && v->type == JSON_BOOL && v->boolean;
 }
+
+void json_write(Buf *b, const Json *v)
+{
+	if (!v) {
+		buf_puts(b, "null");
+		return;
+	}
+	switch (v->type) {
+	case JSON_NULL: buf_puts(b, "null"); break;
+	case JSON_BOOL: buf_puts(b, v->boolean ? "true" : "false"); break;
+	case JSON_NUMBER:
+		if (v->num == (double)(long long)v->num && v->num > -1e15 && v->num < 1e15)
+			buf_printf(b, "%lld", (long long)v->num);
+		else
+			buf_printf(b, "%.17g", v->num);
+		break;
+	case JSON_STRING: buf_json_str(b, v->str); break;
+	case JSON_ARRAY:
+	case JSON_OBJECT:
+		buf_putc(b, v->type == JSON_ARRAY ? '[' : '{');
+		for (size_t i = 0; i < v->len; i++) {
+			if (i)
+				buf_putc(b, ',');
+			if (v->type == JSON_OBJECT) {
+				buf_json_str(b, v->keys[i]);
+				buf_putc(b, ':');
+			}
+			json_write(b, v->items[i]);
+		}
+		buf_putc(b, v->type == JSON_ARRAY ? ']' : '}');
+		break;
+	}
+}

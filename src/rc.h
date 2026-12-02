@@ -22,6 +22,8 @@ typedef struct {
 	unsigned next_id;
 	long long last_recv;
 	long long ping_sent;
+	int offline;
+	int last_status;
 } Rc;
 
 typedef struct {
@@ -37,6 +39,10 @@ void rc_free(Rc *rc);
 int rc_login_password(Rc *rc, const char *user, const char *password, char *err, size_t errlen);
 int rc_fetch_me(Rc *rc, char *err, size_t errlen);
 
+#define RC_UNREACHABLE (-1)
+#define RC_REFUSED (-2)
+int rc_login(Rc *rc, const char *user, const char *password, char *err, size_t errlen);
+
 Json *rc_get(Rc *rc, const char *path, char *err, size_t errlen);
 Json *rc_post(Rc *rc, const char *path, const char *body, char *err, size_t errlen);
 
@@ -49,6 +55,7 @@ typedef struct {
 
 void rc_multipart(Buf *b, const char *boundary, const RcFile *f, const char *desc, const char *tmid);
 int rc_fetch(Rc *rc, const char *link, Buf *out, char *err, size_t errlen);
+int rc_fetch_fd(Rc *rc, const char *link, int fd, int *status, char *err, size_t errlen);
 Json *rc_upload(Rc *rc, const char *rid, const RcFile *f, const char *desc, const char *tmid, char *err,
 		size_t errlen);
 

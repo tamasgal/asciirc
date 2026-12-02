@@ -339,6 +339,43 @@ char *downloads_dir(const char *setting)
 	return xstrdup(home);
 }
 
+char *logs_dir(const char *setting)
+{
+	if (setting && strcmp(setting, "off") == 0)
+		return NULL;
+	if (setting && *setting)
+		return expand(setting);
+	const char *xdg = getenv("XDG_DATA_HOME");
+	const char *home = getenv("HOME");
+	Buf b;
+	buf_init(&b);
+	if (xdg && *xdg)
+		buf_printf(&b, "%s/asciirc/logs", xdg);
+	else if (home)
+		buf_printf(&b, "%s/.local/share/asciirc/logs", home);
+	else
+		return NULL;
+	return buf_steal(&b);
+}
+
+int mkdir_p(const char *path)
+{
+	char *p = xstrdup(path);
+	for (char *s = p + 1; *s; s++) {
+		if (*s != '/')
+			continue;
+		*s = '\0';
+		if (mkdir(p, 0700) < 0 && errno != EEXIST) {
+			free(p);
+			return -1;
+		}
+		*s = '/';
+	}
+	int r = mkdir(p, 0700) < 0 && errno != EEXIST ? -1 : 0;
+	free(p);
+	return r;
+}
+
 /* converts an image to PNG with sips, which macOS always has */
 int convert_png(const Buf *in, Buf *out)
 {

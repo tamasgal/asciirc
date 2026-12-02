@@ -36,14 +36,22 @@ static void auth_headers(Rc *rc, Buf *h)
 static Json *rc_request(Rc *rc, const char *method, const char *path, const char *ctype, const char *body,
 			size_t body_len, int *status, char *err, size_t errlen)
 {
+	if (rc->offline) {
+		snprintf(err, errlen, "not connected to the server");
+		rc->last_status = 0;
+		if (status)
+			*status = 0;
+		return NULL;
+	}
 	Buf h;
 	buf_init(&h);
 	auth_headers(rc, &h);
 	HttpResponse resp;
 	int r = http_request(&rc->url, method, path, h.data, ctype, body, body_len, &resp, err, errlen);
 	buf_free(&h);
+	rc->last_status = r < 0 ? 0 : resp.status;
 	if (status)
-		*status = r < 0 ? 0 : resp.status;
+		*status = rc->last_status;
 	if (r < 0) {
 		char tmp[256];
 		snprintf(tmp, sizeof(tmp), "%s", err);
@@ -136,10 +144,16 @@ static int split_url(const char *s, Url *u, const char **path)
 }
 
 /* GET a file link from a message, relative to the server or absolute, following redirects.
-   Credentials are only sent to the server itself. */
-int rc_fetch(Rc *rc, const char *link, Buf *out, char *err, size_t errlen)
+   Credentials are only sent to the server itself. The body goes to out, or to fd when out is NULL. */
+static int fetch(Rc *rc, const char *link, Buf *out, int fd, int *status, char *err, size_t errlen)
 {
 	Url u = rc->url;
+	if (status)
+		*status = 0;
+	if (rc->offline) {
+		snprintf(err, errlen, "not connected to the server");
+		return -1;
+	}
 	char *cur = xstrdup(link);
 	int ret = -1;
 	err[0] = '\0';
@@ -162,7 +176,8 @@ int rc_fetch(Rc *rc, const char *link, Buf *out, char *err, size_t errlen)
 		if (same)
 			auth_headers(rc, &h);
 		HttpResponse resp;
-		int r = http_request(&u, "GET", path, h.data, NULL, NULL, 0, &resp, err, errlen);
+		int r = !out ? http_download(&u, path, h.data, fd, &resp, err, errlen)
+				: http_request(&u, "GET", path, h.data, NULL, NULL, 0, &resp, err, errlen);
 		buf_free(&h);
 		if (r < 0)
 			break;
@@ -172,14 +187,18 @@ int rc_fetch(Rc *rc, const char *link, Buf *out, char *err, size_t errlen)
 			http_response_free(&resp);
 			continue;
 		}
+		if (status)
+			*status = resp.status;
 		if (resp.status < 200 || resp.status >= 300) {
 			snprintf(err, errlen, resp.status == 401 || resp.status == 403 ? "access denied (HTTP %d)" : "HTTP %d",
 				 resp.status);
 			http_response_free(&resp);
 			break;
 		}
-		*out = resp.body;
-		buf_init(&resp.body);
+		if (out) {
+			*out = resp.body;
+			buf_init(&resp.body);
+		}
 		http_response_free(&resp);
 		ret = 0;
 		break;
@@ -188,6 +207,16 @@ int rc_fetch(Rc *rc, const char *link, Buf *out, char *err, size_t errlen)
 		snprintf(err, errlen, "too many redirects");
 	free(cur);
 	return ret;
+}
+
+int rc_fetch(Rc *rc, const char *link, Buf *out, char *err, size_t errlen)
+{
+	return fetch(rc, link, out, -1, NULL, err, errlen);
+}
+
+int rc_fetch_fd(Rc *rc, const char *link, int fd, int *status, char *err, size_t errlen)
+{
+	return fetch(rc, link, NULL, fd, status, err, errlen);
 }
 
 Json *rc_upload(Rc *rc, const char *rid, const RcFile *f, const char *desc, const char *tmid, char *err,
@@ -284,6 +313,24 @@ int rc_fetch_me(Rc *rc, char *err, size_t errlen)
 	free(rc->username);
 	rc->username = xstrdup(name);
 	json_free(j);
+	return 0;
+}
+
+/* a proxy answers with 5xx while the server behind it is down */
+static int login_failure(const Rc *rc)
+{
+	return rc->last_status == 0 || rc->last_status >= 500 ? RC_UNREACHABLE : RC_REFUSED;
+}
+
+/* password is NULL for a personal access token, then user_id and token are already set */
+int rc_login(Rc *rc, const char *user, const char *password, char *err, size_t errlen)
+{
+	rc->offline = 0;
+	if ((password && rc_login_password(rc, user, password, err, errlen) < 0) || rc_fetch_me(rc, err, errlen) < 0) {
+		int r = login_failure(rc);
+		rc->offline = r == RC_UNREACHABLE;
+		return r;
+	}
 	return 0;
 }
 

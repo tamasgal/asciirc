@@ -19,6 +19,9 @@ typedef struct {
 	char *downloads;
 	char *images;
 	char *previews;
+	char *logs;
+	int backfill;
+	int backfill_delay;
 	int show_usernames;
 	char **highlights;
 	size_t nhighlights;

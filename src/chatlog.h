@@ -1,0 +1,89 @@
+#ifndef ASCIIRC_CHATLOG_H
+#define ASCIIRC_CHATLOG_H
+
+#include <stddef.h>
+
+#include "json.h"
+#include "util.h"
+
+#define LOG_PAGE 100
+
+typedef struct {
+	char *id;
+	unsigned long hash;
+} LogSeen;
+
+typedef struct {
+	long long ts;
+	long off;
+	long len;
+	int old;
+	char *id;
+} LogIdx;
+
+typedef struct {
+	char *rid;
+	char *file;
+	char type;
+	int open;
+	char *name;
+	char *fname;
+	char *topic;
+	long long synced;
+	long long oldest;
+	long long count;
+	int done;
+	long long lm;
+	long long msgs;
+	int filled;
+	LogSeen *seen;
+	size_t seen_pos;
+	int seen_loaded;
+	LogIdx *idx;
+	size_t nidx;
+	long idx_end[2];
+} LogRoom;
+
+typedef struct {
+	char *link;
+	char *path;
+	int backfill;
+	int failed;
+} LogFile;
+
+typedef struct {
+	char *dir;
+	LogRoom *rooms;
+	size_t nrooms;
+	LogFile *files;
+	size_t nfiles;
+	size_t fill_next;
+	unsigned fill_call;
+	long long fill_end;
+	long long ready_at;
+	size_t fill_total;
+	size_t fill_done;
+	unsigned back_call;
+	size_t back_room;
+	long long back_at;
+	long long back_delay;
+} ChatLog;
+
+int chatlog_open(ChatLog *log, const char *base, const char *server, char *err, size_t errlen);
+void chatlog_free(ChatLog *log);
+LogRoom *chatlog_find(ChatLog *log, const char *rid);
+LogRoom *chatlog_room(ChatLog *log, const char *rid, const char *name);
+int chatlog_append(ChatLog *log, LogRoom *r, const Json *m, int backfill);
+Json *chatlog_read(ChatLog *log, const LogRoom *r, size_t max);
+Json *chatlog_read_before(ChatLog *log, LogRoom *r, long long before, size_t max);
+void chatlog_set_str(char **dst, const char *v);
+char *chatlog_user(const ChatLog *log);
+void chatlog_set_user(const ChatLog *log, const char *user);
+int chatlog_save(const ChatLog *log);
+char *chatlog_file(const ChatLog *log, const char *link);
+LogFile *chatlog_next_file(ChatLog *log, int backfill);
+void chatlog_file_done(ChatLog *log, const char *link);
+void chatlog_progress(const ChatLog *log, long long *have, long long *total, int *open);
+long long chatlog_ts(const Json *v);
+
+#endif

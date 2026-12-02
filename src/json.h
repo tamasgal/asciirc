@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+#include "util.h"
+
 typedef enum {
 	JSON_NULL,
 	JSON_BOOL,
@@ -35,5 +37,6 @@ const char *json_str(const Json *v);
 const char *json_get_str(const Json *obj, const char *key);
 double json_num(const Json *v, double def);
 int json_bool(const Json *v);
+void json_write(Buf *b, const Json *v);
 
 #endif

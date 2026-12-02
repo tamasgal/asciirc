@@ -2,8 +2,10 @@
 #define ASCIIRC_APP_H
 
 #include <stddef.h>
+#include <sys/types.h>
 #include <time.h>
 
+#include "chatlog.h"
 #include "image.h"
 #include "rc.h"
 
@@ -63,10 +65,14 @@ typedef struct {
 	size_t cap;
 	Activity activity;
 	int unread;
+	long long unread_sync;
 	int scroll;
 	int history_loaded;
 	unsigned history_call;
 	unsigned names_call;
+	unsigned older_call;
+	int want_older;
+	int older_done;
 	int needs_read;
 	time_t seen;
 	time_t marker;
@@ -95,6 +101,10 @@ struct Server {
 	Subscription *subs;
 	size_t nsubs;
 	int ever_ready;
+	int subs_stale;
+	char *login_user;
+	char *password;
+	char *down_err;
 	long long reconnect_at;
 	int reconnect_delay;
 	long long lost_at;
@@ -104,6 +114,7 @@ struct Server {
 	int tctx_budget;
 	char **hl_words;
 	size_t nhl_words;
+	ChatLog log;
 };
 
 typedef enum {
@@ -135,6 +146,17 @@ typedef struct {
 	int nhistory;
 	int hpos;
 } Input;
+
+typedef struct {
+	pid_t pid;
+	int fd;
+	Server *srv;
+	char *link;
+	char *path;
+	int backfill;
+	Buf msg;
+	long long back_at;
+} Fetch;
 
 typedef struct App {
 	Server **servers;
@@ -193,6 +215,9 @@ typedef struct App {
 	unsigned preview_ids;
 	unsigned long preview_frame;
 	int preview_flush;
+	int backfill;
+	long long backfill_delay;
+	Fetch fetch;
 } App;
 
 static inline Server *win_server(const App *app, const Window *w)
@@ -234,6 +259,8 @@ void app_view_save(App *app, int open);
 void app_view_close(App *app);
 void app_ddp_tick(App *app);
 void app_ddp_readable(App *app, Server *srv);
+int app_older_pending(const App *app);
+void app_load_older(App *app);
 long long app_next_timer(const App *app);
 
 #endif

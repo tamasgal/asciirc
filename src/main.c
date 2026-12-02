@@ -1,5 +1,6 @@
 #include "app.h"
 #include "config.h"
+#include "fetcher.h"
 #include "files.h"
 #include "net.h"
 #include "preview.h"
@@ -42,9 +43,11 @@ static void usage(FILE *f)
 	      "  -k           do not verify TLS certificates\n"
 	      "  -v           print the version\n"
 	      "\n"
-	      "Environment: ASCIIRC_SERVER, ASCIIRC_USER_ID, ASCIIRC_TOKEN, ASCIIRC_USERNAME\n"
+	      "Environment: ASCIIRC_SERVER, ASCIIRC_USER_ID, ASCIIRC_TOKEN, ASCIIRC_USERNAME,\n"
+	      "             ASCIIRC_LOGS, ASCIIRC_BACKFILL\n"
 	      "Config file lines: server = ..., user_id = ..., token = ..., username = ...,\n"
-	      "                   insecure = 1, nicks = name|username, theme = name\n"
+	      "                   insecure = 1, nicks = name|username, theme = name,\n"
+	      "                   logs = path|off, backfill = on, backfill_delay = seconds\n"
 	      "Several servers: put each one's lines below a [name] line.\n",
 	      f);
 }
@@ -460,8 +463,8 @@ static int run(App *app)
 {
 	static char inbuf[16384];
 	size_t inlen = 0;
-	struct pollfd *fds = xcalloc(app->nservers + 1, sizeof(*fds));
-	Server **owner = xcalloc(app->nservers + 1, sizeof(*owner));
+	struct pollfd *fds = xcalloc(app->nservers + 2, sizeof(*fds));
+	Server **owner = xcalloc(app->nservers + 2, sizeof(*owner));
 	int ret = 0;
 	ui_draw(app);
 	while (!app->quit && !got_term) {
@@ -478,13 +481,21 @@ static int run(App *app)
 			owner[nfds] = app->servers[i];
 			nfds++;
 		}
+		nfds_t fetch_idx = 0;
+		if (fetch_fd(app) >= 0) {
+			fetch_idx = nfds;
+			fds[nfds].fd = fetch_fd(app);
+			fds[nfds].events = POLLIN;
+			owner[nfds] = NULL;
+			nfds++;
+		}
 
 		long long now = now_ms();
 		long long timeout = 60000 - now % 60000 + 10;
 		long long next = app_next_timer(app);
 		if (next >= 0 && next - now < timeout)
 			timeout = next - now < 0 ? 0 : next - now;
-		if (preview_pending(app))
+		if (preview_pending(app) || app_older_pending(app))
 			timeout = 0;
 		int r = poll(fds, nfds, (int)timeout);
 		if (r < 0 && errno != EINTR) {
@@ -507,11 +518,18 @@ static int run(App *app)
 			for (size_t i = 0; i < nk && !app->quit; i++)
 				handle_key(app, &keys[i]);
 		}
-		for (nfds_t i = 1; r > 0 && i < nfds; i++)
-			if (fds[i].revents)
+		for (nfds_t i = 1; r > 0 && i < nfds; i++) {
+			if (!fds[i].revents)
+				continue;
+			if (i == fetch_idx)
+				fetch_readable(app);
+			else
 				app_ddp_readable(app, owner[i]);
+		}
 		app_ddp_tick(app);
-		if (r == 0 && preview_pending(app))
+		if (r == 0 && app_older_pending(app))
+			app_load_older(app);
+		else if (r == 0 && preview_pending(app))
 			preview_fetch(app);
 		else if (r == 0)
 			app->dirty = 1;
@@ -525,43 +543,48 @@ static int run(App *app)
 	return ret;
 }
 
-static int login(const ServerConfig *sc, int several, Rc *rc, char *err, size_t errlen)
+/* RC_UNREACHABLE leaves the password in *pw for a later login */
+static int login(const ServerConfig *sc, int several, Rc *rc, char **pw, char *err, size_t errlen)
 {
+	*pw = NULL;
+	memset(rc, 0, sizeof(*rc));
+	rc->ws.closed = 1;
 	Url url;
 	if (url_parse(sc->server, &url) < 0) {
 		snprintf(err, errlen, "invalid server URL: %s", sc->server);
-		return -1;
+		return RC_REFUSED;
 	}
 	url.insecure = sc->insecure;
 	rc_init(rc, &url);
 	if (sc->token) {
 		if (!sc->user_id) {
 			snprintf(err, errlen, "a personal access token also needs the user id (user_id, -i or ASCIIRC_USER_ID)");
-			return -1;
+			return RC_REFUSED;
 		}
 		rc->user_id = xstrdup(sc->user_id);
 		rc->token = xstrdup(sc->token);
+		return rc_login(rc, NULL, NULL, err, errlen);
 	} else if (sc->username) {
 		char prompt[300];
 		if (several)
 			snprintf(prompt, sizeof(prompt), "Password for %s on %s: ", sc->username, sc->name);
 		else
 			snprintf(prompt, sizeof(prompt), "Password: ");
-		char *pw = read_password(prompt);
-		if (!pw) {
+		*pw = read_password(prompt);
+		if (!*pw) {
 			snprintf(err, errlen, "cannot read password");
-			return -1;
+			return RC_REFUSED;
 		}
-		int r = rc_login_password(rc, sc->username, pw, err, errlen);
-		memset(pw, 0, strlen(pw));
-		free(pw);
-		if (r < 0)
-			return -1;
-	} else {
-		snprintf(err, errlen, "no credentials, give a user id and token or a username");
-		return -1;
+		int r = rc_login(rc, sc->username, *pw, err, errlen);
+		if (r != RC_UNREACHABLE) {
+			memset(*pw, 0, strlen(*pw));
+			free(*pw);
+			*pw = NULL;
+		}
+		return r;
 	}
-	return rc_fetch_me(rc, err, errlen);
+	snprintf(err, errlen, "no credentials, give a user id and token or a username");
+	return RC_REFUSED;
 }
 
 int main(int argc, char **argv)
@@ -638,12 +661,20 @@ int main(int argc, char **argv)
 	app.gfx = gfx_detect(cfg.images);
 	app.preview_rows = cfg.previews ? atoi(cfg.previews) : 8;
 	app.downloads = downloads_dir(cfg.downloads);
+	const char *env_logs = getenv("ASCIIRC_LOGS");
+	const char *env_backfill = getenv("ASCIIRC_BACKFILL");
+	char *logs = logs_dir(env_logs ? env_logs : cfg.logs);
+	app.backfill = env_backfill ? strcmp(env_backfill, "1") == 0 || strcmp(env_backfill, "on") == 0 : cfg.backfill;
+	if (cfg.backfill_delay > 0)
+		app.backfill_delay = cfg.backfill_delay * 1000LL;
 	char **failed = xcalloc(cfg.nservers, sizeof(*failed));
 	size_t nfailed = 0;
 	for (size_t i = 0; i < cfg.nservers; i++) {
 		ServerConfig *sc = &cfg.servers[i];
 		Rc rc;
-		if (login(sc, cfg.nservers > 1, &rc, err, sizeof(err)) < 0) {
+		char *pw;
+		int lr = login(sc, cfg.nservers > 1, &rc, &pw, err, sizeof(err));
+		if (lr == RC_REFUSED) {
 			Buf b;
 			buf_init(&b);
 			buf_printf(&b, cfg.nservers > 1 ? "%s: %s" : "%.0s%s", sc->name, err);
@@ -652,11 +683,23 @@ int main(int argc, char **argv)
 			continue;
 		}
 		Server *srv = app_add_server(&app, sc->name, &rc);
+		if (lr == RC_UNREACHABLE) {
+			srv->down_err = xstrdup(err);
+			srv->password = pw;
+			srv->login_user = sc->username ? xstrdup(sc->username) : NULL;
+		}
 		for (size_t k = 0; k < cfg.nhighlights; k++)
 			app_add_highlight(srv, cfg.highlights[k]);
 		for (size_t k = 0; k < sc->nhighlights; k++)
 			app_add_highlight(srv, sc->highlights[k]);
+		if (logs && chatlog_open(&srv->log, logs, srv->name, err, sizeof(err)) < 0)
+			app_error(&app, NULL, "No local history for %s: %s", srv->name, err);
+		if (!srv->rc.username)
+			srv->rc.username = chatlog_user(&srv->log);
+		if (!srv->rc.username && sc->username && !strchr(sc->username, '@'))
+			srv->rc.username = xstrdup(sc->username);
 	}
+	free(logs);
 	int rc = 1;
 	if (app.nservers == 0) {
 		for (size_t i = 0; i < nfailed; i++)

@@ -131,6 +131,23 @@ void config_parse(Config *cfg, const char *text, const char *path)
 				config_set(&cfg->previews, val);
 			continue;
 		}
+		if (strcmp(key, "logs") == 0) {
+			config_set(&cfg->logs, val);
+			continue;
+		}
+		if (strcmp(key, "backfill") == 0) {
+			cfg->backfill = truthy(val) || strcmp(val, "on") == 0;
+			continue;
+		}
+		if (strcmp(key, "backfill_delay") == 0) {
+			char *end;
+			long n = strtol(val, &end, 10);
+			if (end == val || *end || n < 1 || n > 3600)
+				fprintf(stderr, "asciirc: %s:%d: backfill_delay must be a number of seconds from 1 to 3600\n", path, lineno);
+			else
+				cfg->backfill_delay = (int)n;
+			continue;
+		}
 		if (strcmp(key, "highlight") == 0) {
 			if (section >= 0)
 				add_words(&cfg->servers[section].highlights, &cfg->servers[section].nhighlights, val);
@@ -271,6 +288,7 @@ void config_free(Config *cfg)
 	free(cfg->downloads);
 	free(cfg->images);
 	free(cfg->previews);
+	free(cfg->logs);
 	free_words(cfg->highlights, cfg->nhighlights);
 	memset(cfg, 0, sizeof(*cfg));
 }

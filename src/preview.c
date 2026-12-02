@@ -2,6 +2,7 @@
 #include "files.h"
 #include "image.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,7 +87,20 @@ void preview_fetch(App *app)
 	char err[256];
 	Buf data;
 	buf_init(&data);
-	if (rc_fetch(&p->srv->rc, p->link, &data, err, sizeof(err)) < 0) {
+	char *local = chatlog_file(&p->srv->log, p->link);
+	FILE *f = local ? fopen(local, "rb") : NULL;
+	free(local);
+	if (f) {
+		char tmp[65536];
+		size_t n;
+		while ((n = fread(tmp, 1, sizeof(tmp), f)) > 0 && data.len <= PREVIEW_MAX_SIZE)
+			buf_append(&data, tmp, n);
+		fclose(f);
+		if (data.len > PREVIEW_MAX_SIZE) {
+			buf_free(&data);
+			return;
+		}
+	} else if (rc_fetch(&p->srv->rc, p->link, &data, err, sizeof(err)) < 0) {
 		buf_free(&data);
 		return;
 	}

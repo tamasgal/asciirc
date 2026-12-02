@@ -72,6 +72,9 @@ Options:
 - `downloads`: where attachments are saved, default `~/Downloads`
 - `images`: `auto` (default), `iterm`, `kitty` or `off`, how images are shown in the terminal
 - `previews`: maximum height in rows of the inline image previews below messages, default 8, `0` turns them off
+- `logs`: where the local history is kept, default `$XDG_DATA_HOME/asciirc/logs` or `~/.local/share/asciirc/logs`, `off` turns it off
+- `backfill = on`: also download the full history of every room, see below
+- `backfill_delay`: seconds between two requests of the full history download, default 10
 - `highlight`: comma separated keywords that highlight a message like a mention. Case does not matter and only whole words match. At the top they apply to all servers, in a `[name]` section only to that server, in addition to the global ones. Your username always highlights. Can be given several times
 
 `./asciirc -S work` connects to the `[work]` server only.
@@ -114,7 +117,18 @@ Files:
 - Dropping a file on the terminal (Terminal.app, iTerm2, Ghostty, kitty and others that support bracketed paste) asks `Upload file to #room? y/n`. If the input already starts with `/upload`, the dropped path is inserted instead, so a description can follow
 - Attachments show as `[file] name (size, type)`. In terminals with image support, image attachments get an inline preview below the message (the server's thumbnail when it has one), downloaded in the background one at a time while they are on screen. Select the message with `Ctrl+R` and press `o`: images are shown in the terminal (iTerm2 and WezTerm via the iTerm2 image protocol, kitty and Ghostty via the kitty graphics protocol, other formats than PNG are converted with `sips` on macOS there). In the image view `n` / `p` switch between the attachments of the message, `d` saves, `o` opens it in the system viewer, `q` closes. Other files, or images in terminals without graphics (Terminal.app, tmux), are saved to the downloads directory and opened with `open` / `xdg-open`. The client downloads with its own credentials, so no browser session is needed
 
-Commands: `/join #channel`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/quit`.
+Local history:
+
+- Every message of every room is appended to `<logs>/<server>/<room>.jsonl` (`<user> (<Name>).jsonl` for direct messages), one Rocket.Chat message object per line. An edited message (or one with new reactions or replies) is appended again with the same `_id`, the last line wins
+- Attachments are downloaded to `<logs>/<server>/files/<id>/<name>` in the background, one at a time, and opening or previewing them uses the local copy
+- After a restart or a lost connection (sleep, network change), the messages that were missed are fetched page by page until the gap is closed, also for rooms that have no open window. Opening a window shows its history from disk right away
+- The history goes back to the first start, plus the last 100 messages of each room. With `backfill = on` (or `/backfill on`) the rest of the history is downloaded too, one page of 100 messages per server every `backfill_delay` seconds (most active rooms first), so it can take hours on a big server but barely loads it. It continues where it stopped after a restart, older messages go to `<logs>/<server>/old/<room>.jsonl`
+- The status bar shows the progress on the right: `[sync 3/12]` while missed messages are fetched, `[files 5]` while attachments are downloaded, `[history 42%]` while the full history is downloaded (`paused` while offline). `/backfill` shows the details per server
+- Scrolling to the top of a window loads older messages, from disk first and then from the server
+- When a server cannot be reached at startup, its windows and history are shown from disk and the client connects in the background, like after a lost connection. With a password login the password is kept in memory until then
+- Edits and deletions of old messages made while the client was not running are not picked up
+
+Commands: `/join #channel`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/quit`.
 
 ## License
 
