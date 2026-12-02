@@ -1309,6 +1309,24 @@ static int draw_activity(App *app, Buf *s, int avail)
 	return used;
 }
 
+int ui_sync_busy(const App *app)
+{
+	for (size_t i = 0; i < app->nservers; i++) {
+		const Server *srv = app->servers[i];
+		const ChatLog *log = &srv->log;
+		if (!log->dir || srv->rc.state != DDP_READY)
+			continue;
+		if ((log->fill_next < log->nrooms && log->fill_total > 0) || log->back_call)
+			return 1;
+		if (!app->backfill || log->back_delay > app->backfill_delay)
+			continue;
+		for (size_t k = 0; k < log->nrooms; k++)
+			if (!log->rooms[k].done && log->rooms[k].synced && log->rooms[k].oldest > 0)
+				return 1;
+	}
+	return 0;
+}
+
 /* gap fill, download queue and full history progress of all servers */
 static void sync_status(const App *app, char *out, size_t n)
 {
@@ -1340,7 +1358,9 @@ static void sync_status(const App *app, char *out, size_t n)
 		int pct = (int)(have * 100 / total);
 		buf_printf(&b, "%shistory %d%%%s", b.len ? " " : "", pct > 99 ? 99 : pct, paused ? " paused" : "");
 	}
-	if (b.len)
+	if (b.len && ui_sync_busy(app))
+		snprintf(out, n, "[%c %s]", "|/-\\"[now_ms() / SPIN_MS % 4], b.data);
+	else if (b.len)
 		snprintf(out, n, "[%s]", b.data);
 	else if (n)
 		out[0] = '\0';

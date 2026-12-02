@@ -39,6 +39,8 @@ int ui_check_resize(void);
 int ui_rows(void);
 int ui_cols(void);
 void ui_draw(App *app);
+/* history gap fill or full download is working, the status bar shows a spinner */
+int ui_sync_busy(const App *app);
 void ui_redraw_all(void);
 
 int ui_set_theme(const char *name);

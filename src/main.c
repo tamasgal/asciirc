@@ -495,6 +495,8 @@ static int run(App *app)
 		long long next = app_next_timer(app);
 		if (next >= 0 && next - now < timeout)
 			timeout = next - now < 0 ? 0 : next - now;
+		if (ui_sync_busy(app) && timeout > SPIN_MS - now % SPIN_MS)
+			timeout = SPIN_MS - now % SPIN_MS;
 		if (preview_pending(app) || app_older_pending(app))
 			timeout = 0;
 		int r = poll(fds, nfds, (int)timeout);

@@ -137,6 +137,7 @@ typedef struct {
 
 #define INPUT_MAX 8192
 #define HISTORY_MAX 100
+#define SPIN_MS 250
 
 typedef struct {
 	char text[INPUT_MAX];
