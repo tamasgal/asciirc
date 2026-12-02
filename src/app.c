@@ -944,6 +944,7 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 		sub->open = json_get(s, "open") ? json_bool(json_get(s, "open")) : 1;
 		sub->unread = (int)json_num(json_get(s, "unread"), 0);
 		sub->mentions = (int)json_num(json_get(s, "userMentions"), 0);
+		sub->alert = json_bool(json_get(s, "alert"));
 		const Json *ls = json_get(s, "ls");
 		if (json_str(ls))
 			sub->ls = parse_iso8601(json_str(ls));
@@ -969,7 +970,7 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 			continue;
 		if (s->ls)
 			w->seen = s->ls;
-		if (initial && (s->unread > 0 || s->mentions > 0)) {
+		if (initial && (s->unread > 0 || s->mentions > 0 || s->alert)) {
 			if (w != current(app)) {
 				w->activity = s->mentions > 0 || s->type == 'd' ? ACT_HIGHLIGHT : ACT_MSG;
 				w->unread = s->unread;

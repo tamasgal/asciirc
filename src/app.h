@@ -91,6 +91,7 @@ typedef struct {
 	int open;
 	int unread;
 	int mentions;
+	int alert;
 	time_t ls;
 } Subscription;
 
