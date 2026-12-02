@@ -20,6 +20,19 @@ void url_encode(Buf *b, const char *s)
 	}
 }
 
+/* encodes what is never valid raw in a request target, like the spaces in file links of old messages,
+   and keeps everything else, so an already encoded path stays as it is */
+void url_encode_path(Buf *b, const char *s)
+{
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c <= 0x20 || c >= 0x7f || strchr("\"<>\\^`{|}", c))
+			buf_printf(b, "%%%02X", c);
+		else
+			buf_putc(b, (char)c);
+	}
+}
+
 static const char *find_header(const char *hdrs, size_t hlen, const char *name)
 {
 	size_t nlen = strlen(name);
@@ -77,7 +90,10 @@ static Conn *send_request(const Url *u, const char *method, const char *path, co
 	int default_port = strcmp(u->port, u->tls ? "443" : "80") == 0;
 	Buf req;
 	buf_init(&req);
-	buf_printf(&req, "%s %s%s HTTP/1.1\r\n", method, u->path, path);
+	buf_printf(&req, "%s ", method);
+	url_encode_path(&req, u->path);
+	url_encode_path(&req, path);
+	buf_puts(&req, " HTTP/1.1\r\n");
 	if (default_port)
 		buf_printf(&req, "Host: %s\r\n", u->host);
 	else

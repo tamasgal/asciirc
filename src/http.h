@@ -17,5 +17,6 @@ int http_download(const Url *u, const char *path, const char *extra_headers, int
 void http_response_free(HttpResponse *resp);
 
 void url_encode(Buf *b, const char *s);
+void url_encode_path(Buf *b, const char *s);
 
 #endif
