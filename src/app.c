@@ -640,6 +640,8 @@ static LogRoom *log_sub_room(Server *srv, const Subscription *sub)
 	if (r) {
 		r->type = sub->type;
 		r->open = sub->open;
+		if (sub->ts > 0)
+			r->joined = sub->ts;
 		chatlog_set_str(&r->name, sub->name);
 		chatlog_set_str(&r->fname, sub->fname);
 	}
@@ -945,6 +947,7 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 		sub->unread = (int)json_num(json_get(s, "unread"), 0);
 		sub->mentions = (int)json_num(json_get(s, "userMentions"), 0);
 		sub->alert = json_bool(json_get(s, "alert"));
+		sub->ts = chatlog_ts(json_get(s, "ts"));
 		const Json *ls = json_get(s, "ls");
 		if (json_str(ls))
 			sub->ls = parse_iso8601(json_str(ls));
@@ -1262,12 +1265,12 @@ static void log_stop(Server *srv, long long upto)
 	chatlog_save(log);
 }
 
-static long backfill_room(const ChatLog *log)
+static long backfill_room(const App *app, const ChatLog *log)
 {
 	long best = -1;
 	for (size_t i = 0; i < log->nrooms; i++) {
 		const LogRoom *r = &log->rooms[i];
-		if (r->done || r->synced == 0 || r->oldest <= 0)
+		if (!chatlog_backfill_open(r, !app->backfill_all))
 			continue;
 		if (best < 0 || r->lm > log->rooms[best].lm)
 			best = (long)i;
@@ -1287,7 +1290,7 @@ static void backfill_step(App *app, Server *srv)
 	ChatLog *log = &srv->log;
 	if (!backfill_ready(app, srv) || now_ms() < log->back_at)
 		return;
-	long i = backfill_room(log);
+	long i = backfill_room(app, log);
 	if (i < 0)
 		return;
 	log->back_room = (size_t)i;
@@ -1314,9 +1317,10 @@ static void backfill_result(Server *srv, const Json *result, const char *error)
 	long long oldest = r->oldest;
 	for (size_t i = 0; i < n; i++) {
 		const Json *m = json_at(msgs, i);
-		if (chatlog_append(log, r, m, 1) > 0)
-			r->count++;
 		long long ts = chatlog_ts(json_get(m, "ts"));
+		int before_join = !app->backfill_all && r->joined > 0 && ts > 0 && ts < r->joined;
+		if (!before_join && chatlog_append(log, r, m, 1) > 0)
+			r->count++;
 		if (ts > 0 && ts < oldest)
 			oldest = ts;
 	}
@@ -1573,7 +1577,7 @@ long long app_next_timer(const App *app)
 		if (t >= 0 && (next < 0 || t < next))
 			next = t;
 		const Server *srv = app->servers[i];
-		if (backfill_ready(app, srv) && backfill_room(&srv->log) >= 0 && (next < 0 || srv->log.back_at < next))
+		if (backfill_ready(app, srv) && backfill_room(app, &srv->log) >= 0 && (next < 0 || srv->log.back_at < next))
 			next = srv->log.back_at;
 	}
 	long long f = fetch_timer(app);
@@ -1636,6 +1640,7 @@ void app_init(App *app)
 	app->preview_frame = 0;
 	app->preview_flush = 0;
 	app->backfill = 0;
+	app->backfill_all = 0;
 	app->backfill_delay = 10000;
 	memset(&app->fetch, 0, sizeof(app->fetch));
 	app->fetch.fd = -1;
@@ -2512,17 +2517,20 @@ static void cmd_backfill(App *app, const char *arg)
 		any = 1;
 		long long have = 0, total = 0;
 		int open = 0;
-		chatlog_progress(log, &have, &total, &open);
+		chatlog_progress(log, !app->backfill_all, &have, &total, &open);
 		size_t done = 0;
-		for (size_t k = 0; k < log->nrooms; k++)
-			done += log->rooms[k].done;
+		for (size_t k = 0; k < log->nrooms; k++) {
+			const LogRoom *r = &log->rooms[k];
+			done += r->done || (!app->backfill_all && r->synced && !chatlog_backfill_open(r, 1));
+		}
 		app_info(app, current(app), "[%s] %zu of %zu rooms complete, %lld of %lld messages, %zu files queued, logs in %s",
 			 srv->name, done, log->nrooms, have, total, log->nfiles, log->dir);
 	}
 	if (!any)
 		app_info(app, current(app), "History logging is off, set logs in the config to enable it");
 	else
-		app_info(app, current(app), "Downloading the full history is %s, one page every %llds", app->backfill ? "on" : "off",
+		app_info(app, current(app), "Downloading the history %s is %s, one page every %llds",
+			 app->backfill_all ? "of all messages" : "back to the join time", app->backfill ? "on" : "off",
 			 app->backfill_delay / 1000);
 }
 

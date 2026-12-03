@@ -21,6 +21,7 @@ typedef struct {
 	char *previews;
 	char *logs;
 	int backfill;
+	int backfill_all;
 	int backfill_delay;
 	int show_usernames;
 	char **highlights;

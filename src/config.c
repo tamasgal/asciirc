@@ -139,6 +139,13 @@ void config_parse(Config *cfg, const char *text, const char *path)
 			cfg->backfill = truthy(val) || strcmp(val, "on") == 0;
 			continue;
 		}
+		if (strcmp(key, "backfill_limit") == 0) {
+			if (strcmp(val, "joined") == 0 || strcmp(val, "all") == 0)
+				cfg->backfill_all = val[0] == 'a';
+			else
+				fprintf(stderr, "asciirc: %s:%d: backfill_limit must be joined or all\n", path, lineno);
+			continue;
+		}
 		if (strcmp(key, "backfill_delay") == 0) {
 			char *end;
 			long n = strtol(val, &end, 10);

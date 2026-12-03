@@ -216,6 +216,12 @@ static void put_field(Buf *b, const char *s)
 		buf_putc(b, (unsigned char)*s < 0x20 ? ' ' : *s);
 }
 
+/* uploads are relative to the server, other links come from integrations and link previews */
+static int is_upload(const char *link)
+{
+	return link[0] == '/' && link[1] != '/';
+}
+
 static void save_files(const ChatLog *log)
 {
 	Buf b;
@@ -242,6 +248,7 @@ static void load_files(ChatLog *log)
 {
 	char *path = path_in(log, NULL, "files.pending", "");
 	Buf b;
+	int dropped = 0;
 	if (slurp(path, &b) == 0 && b.data) {
 		for (char *line = b.data; line && *line;) {
 			char *next = strchr(line, '\n');
@@ -249,7 +256,9 @@ static void load_files(ChatLog *log)
 				*next++ = '\0';
 			char *t1 = strchr(line, '\t');
 			char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
-			if (t2) {
+			if (t2 && !is_upload(line)) {
+				dropped = 1;
+			} else if (t2) {
 				*t1 = *t2 = '\0';
 				add_file(log, line, t1 + 1, atoi(t2 + 1));
 				Buf part;
@@ -263,11 +272,43 @@ static void load_files(ChatLog *log)
 	}
 	buf_free(&b);
 	free(path);
+	if (dropped)
+		save_files(log);
+}
+
+/* fcntl locks go away with the process and are not inherited by the fetcher child */
+static int lock_dir(ChatLog *log, char *err, size_t errlen)
+{
+	char *path = path_in(log, NULL, "lock", "");
+	int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	free(path);
+	if (fd < 0) {
+		snprintf(err, errlen, "cannot open the lock file in %s: %s", log->dir, strerror(errno));
+		return -1;
+	}
+	struct flock fl;
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	if (fcntl(fd, F_SETLK, &fl) == 0) {
+		log->lock_fd = fd;
+		return 0;
+	}
+	int locked = errno == EACCES || errno == EAGAIN;
+	if (!locked)
+		snprintf(err, errlen, "cannot lock %s: %s", log->dir, strerror(errno));
+	else if (fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK)
+		snprintf(err, errlen, "used by another asciirc (pid %ld)", (long)fl.l_pid);
+	else
+		snprintf(err, errlen, "used by another asciirc");
+	close(fd);
+	return locked ? CHATLOG_LOCKED : -1;
 }
 
 int chatlog_open(ChatLog *log, const char *base, const char *server, char *err, size_t errlen)
 {
 	memset(log, 0, sizeof(*log));
+	log->lock_fd = -1;
 	char *name = safe_name(server);
 	Buf b;
 	buf_init(&b);
@@ -282,6 +323,12 @@ int chatlog_open(ChatLog *log, const char *base, const char *server, char *err, 
 		free(log->dir);
 		log->dir = NULL;
 		return -1;
+	}
+	r = lock_dir(log, err, errlen);
+	if (r < 0) {
+		free(log->dir);
+		log->dir = NULL;
+		return r;
 	}
 	load_rooms(log);
 	load_files(log);
@@ -311,6 +358,8 @@ void chatlog_free(ChatLog *log)
 		free(log->files[i].path);
 	}
 	free(log->files);
+	if (log->dir && log->lock_fd >= 0)
+		close(log->lock_fd);
 	free(log->dir);
 	memset(log, 0, sizeof(*log));
 }
@@ -542,7 +591,7 @@ static void queue_files(ChatLog *log, const Json *m, int backfill)
 	int added = 0;
 	for (size_t i = 0; i < json_len(atts); i++) {
 		const char *link = json_get_str(json_at(atts, i), "title_link");
-		if (!link || !*link)
+		if (!link || !is_upload(link))
 			continue;
 		int queued = 0;
 		for (size_t k = 0; k < log->nfiles && !queued; k++)
@@ -946,16 +995,24 @@ void chatlog_file_done(ChatLog *log, const char *link)
 	}
 }
 
+int chatlog_backfill_open(const LogRoom *r, int to_join)
+{
+	if (r->done || r->synced == 0 || r->oldest <= 0)
+		return 0;
+	return !to_join || (r->joined > 0 && r->oldest > r->joined);
+}
+
 /* messages logged and messages on the server, a finished room counts as complete */
-void chatlog_progress(const ChatLog *log, long long *have, long long *total, int *open)
+void chatlog_progress(const ChatLog *log, int to_join, long long *have, long long *total, int *open)
 {
 	for (size_t i = 0; i < log->nrooms; i++) {
 		const LogRoom *r = &log->rooms[i];
 		if (r->msgs <= 0)
 			continue;
+		int complete = r->done || (to_join && (r->joined == 0 || (r->oldest > 0 && r->oldest <= r->joined)));
 		*total += r->msgs;
-		*have += r->done ? r->msgs : r->count < r->msgs ? r->count : r->msgs;
-		if (!r->done)
+		*have += complete ? r->msgs : r->count < r->msgs ? r->count : r->msgs;
+		if (!complete)
 			(*open)++;
 	}
 }

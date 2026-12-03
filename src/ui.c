@@ -1323,7 +1323,7 @@ int ui_sync_busy(const App *app)
 		if (!app->backfill || log->back_delay > app->backfill_delay)
 			continue;
 		for (size_t k = 0; k < log->nrooms; k++)
-			if (!log->rooms[k].done && log->rooms[k].synced && log->rooms[k].oldest > 0)
+			if (chatlog_backfill_open(&log->rooms[k], !app->backfill_all))
 				return 1;
 	}
 	return 0;
@@ -1346,7 +1346,7 @@ static void sync_status(const App *app, char *out, size_t n)
 			fill_done += log->fill_done < log->fill_total ? log->fill_done : log->fill_total;
 		}
 		files += log->nfiles;
-		chatlog_progress(log, &have, &total, &open);
+		chatlog_progress(log, !app->backfill_all, &have, &total, &open);
 		if (srv->rc.state != DDP_READY)
 			paused = 1;
 	}

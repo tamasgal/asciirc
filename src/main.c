@@ -44,10 +44,11 @@ static void usage(FILE *f)
 	      "  -v           print the version\n"
 	      "\n"
 	      "Environment: ASCIIRC_SERVER, ASCIIRC_USER_ID, ASCIIRC_TOKEN, ASCIIRC_USERNAME,\n"
-	      "             ASCIIRC_LOGS, ASCIIRC_BACKFILL\n"
+	      "             ASCIIRC_LOGS, ASCIIRC_BACKFILL, ASCIIRC_BACKFILL_LIMIT\n"
 	      "Config file lines: server = ..., user_id = ..., token = ..., username = ...,\n"
 	      "                   insecure = 1, nicks = name|username, theme = name,\n"
-	      "                   logs = path|off, backfill = on, backfill_delay = seconds\n"
+	      "                   logs = path|off, backfill = on, backfill_limit = joined|all,\n"
+	      "                   backfill_delay = seconds\n"
 	      "Several servers: put each one's lines below a [name] line.\n",
 	      f);
 }
@@ -667,24 +668,43 @@ int main(int argc, char **argv)
 	const char *env_backfill = getenv("ASCIIRC_BACKFILL");
 	char *logs = logs_dir(env_logs ? env_logs : cfg.logs);
 	app.backfill = env_backfill ? strcmp(env_backfill, "1") == 0 || strcmp(env_backfill, "on") == 0 : cfg.backfill;
+	const char *env_limit = getenv("ASCIIRC_BACKFILL_LIMIT");
+	app.backfill_all = env_limit ? strcmp(env_limit, "all") == 0 : cfg.backfill_all;
 	if (cfg.backfill_delay > 0)
 		app.backfill_delay = cfg.backfill_delay * 1000LL;
 	char **failed = xcalloc(cfg.nservers, sizeof(*failed));
 	size_t nfailed = 0;
 	for (size_t i = 0; i < cfg.nservers; i++) {
 		ServerConfig *sc = &cfg.servers[i];
+		ChatLog log;
+		memset(&log, 0, sizeof(log));
+		int lk = logs ? chatlog_open(&log, logs, sc->name, err, sizeof(err)) : 0;
+		if (lk == CHATLOG_LOCKED) {
+			Buf b;
+			buf_init(&b);
+			buf_printf(&b, "Not connecting to %s, its local history is %s", sc->name, err);
+			failed[nfailed++] = buf_steal(&b);
+			continue;
+		}
+		char log_err[256] = "";
+		if (lk < 0)
+			snprintf(log_err, sizeof(log_err), "%s", err);
 		Rc rc;
 		char *pw;
 		int lr = login(sc, cfg.nservers > 1, &rc, &pw, err, sizeof(err));
 		if (lr == RC_REFUSED) {
 			Buf b;
 			buf_init(&b);
-			buf_printf(&b, cfg.nservers > 1 ? "%s: %s" : "%.0s%s", sc->name, err);
+			buf_printf(&b, cfg.nservers > 1 ? "Login failed for %s: %s" : "%.0sLogin failed: %s", sc->name, err);
 			failed[nfailed++] = buf_steal(&b);
 			rc_free(&rc);
+			chatlog_free(&log);
 			continue;
 		}
 		Server *srv = app_add_server(&app, sc->name, &rc);
+		srv->log = log;
+		if (log_err[0])
+			app_error(&app, NULL, "No local history for %s: %s", srv->name, log_err);
 		if (lr == RC_UNREACHABLE) {
 			srv->down_err = xstrdup(err);
 			srv->password = pw;
@@ -694,8 +714,6 @@ int main(int argc, char **argv)
 			app_add_highlight(srv, cfg.highlights[k]);
 		for (size_t k = 0; k < sc->nhighlights; k++)
 			app_add_highlight(srv, sc->highlights[k]);
-		if (logs && chatlog_open(&srv->log, logs, srv->name, err, sizeof(err)) < 0)
-			app_error(&app, NULL, "No local history for %s: %s", srv->name, err);
 		if (!srv->rc.username)
 			srv->rc.username = chatlog_user(&srv->log);
 		if (!srv->rc.username && sc->username && !strchr(sc->username, '@'))
@@ -711,7 +729,7 @@ int main(int argc, char **argv)
 	} else {
 		atexit(ui_shutdown);
 		for (size_t i = 0; i < nfailed; i++)
-			app_error(&app, NULL, "Login failed for %s", failed[i]);
+			app_error(&app, NULL, "%s", failed[i]);
 		app_start(&app);
 		rc = run(&app) < 0 ? 1 : 0;
 		ui_shutdown();

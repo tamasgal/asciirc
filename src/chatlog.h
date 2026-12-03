@@ -35,6 +35,7 @@ typedef struct {
 	int done;
 	long long lm;
 	long long msgs;
+	long long joined;
 	int filled;
 	LogSeen *seen;
 	size_t seen_pos;
@@ -53,6 +54,7 @@ typedef struct {
 
 typedef struct {
 	char *dir;
+	int lock_fd;
 	LogRoom *rooms;
 	size_t nrooms;
 	LogFile *files;
@@ -69,6 +71,8 @@ typedef struct {
 	long long back_delay;
 } ChatLog;
 
+#define CHATLOG_LOCKED (-2)
+/* returns CHATLOG_LOCKED when another process has the directory open */
 int chatlog_open(ChatLog *log, const char *base, const char *server, char *err, size_t errlen);
 void chatlog_free(ChatLog *log);
 LogRoom *chatlog_find(ChatLog *log, const char *rid);
@@ -83,7 +87,9 @@ int chatlog_save(const ChatLog *log);
 char *chatlog_file(const ChatLog *log, const char *link);
 LogFile *chatlog_next_file(ChatLog *log, int backfill);
 void chatlog_file_done(ChatLog *log, const char *link);
-void chatlog_progress(const ChatLog *log, long long *have, long long *total, int *open);
+/* the full history download has more to fetch, with to_join only back to the join time */
+int chatlog_backfill_open(const LogRoom *r, int to_join);
+void chatlog_progress(const ChatLog *log, int to_join, long long *have, long long *total, int *open);
 long long chatlog_ts(const Json *v);
 
 #endif

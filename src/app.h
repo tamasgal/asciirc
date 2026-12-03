@@ -93,6 +93,7 @@ typedef struct {
 	int mentions;
 	int alert;
 	time_t ls;
+	long long ts;
 } Subscription;
 
 struct Server {
@@ -218,6 +219,7 @@ typedef struct App {
 	unsigned long preview_frame;
 	int preview_flush;
 	int backfill;
+	int backfill_all;
 	long long backfill_delay;
 	Fetch fetch;
 } App;
