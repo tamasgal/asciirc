@@ -74,6 +74,7 @@ Options:
 - `previews`: maximum height in rows of the inline image previews below messages, default 8, `0` turns them off
 - `logs`: where the local history is kept, default `$XDG_DATA_HOME/asciirc/logs` or `~/.local/share/asciirc/logs`, `off` turns it off
 - `backfill = on`: also download the full history of every room, see below
+- `backfill_limit = joined|all`: download the history back to the time you joined each room (default), or all of it
 - `backfill_delay`: seconds between two requests of the full history download, default 10
 - `highlight`: comma separated keywords that highlight a message like a mention. Case does not matter and only whole words match. At the top they apply to all servers, in a `[name]` section only to that server, in addition to the global ones. Your username always highlights. Can be given several times
 
@@ -122,7 +123,7 @@ Local history:
 - Every message of every room is appended to `<logs>/<server>/<room>.jsonl` (`<user> (<Name>).jsonl` for direct messages), one Rocket.Chat message object per line. An edited message (or one with new reactions or replies) is appended again with the same `_id`, the last line wins
 - Attachments are downloaded to `<logs>/<server>/files/<id>/<name>` in the background, one at a time, and opening or previewing them uses the local copy
 - After a restart or a lost connection (sleep, network change), the messages that were missed are fetched page by page until the gap is closed, also for rooms that have no open window. Opening a window shows its history from disk right away
-- The history goes back to the first start, plus the last 100 messages of each room. With `backfill = on` (or `/backfill on`) the rest of the history is downloaded too, one page of 100 messages per server every `backfill_delay` seconds (most active rooms first), so it can take hours on a big server but barely loads it. It continues where it stopped after a restart, older messages go to `<logs>/<server>/old/<room>.jsonl`
+- The history goes back to the first start, plus the last 100 messages of each room. With `backfill = on` (or `/backfill on`) the rest of the history is downloaded too, back to the time you joined each room (`backfill_limit = all` goes back to the first message), one page of 100 messages per server every `backfill_delay` seconds (most active rooms first), so it can take hours on a big server but barely loads it. It continues where it stopped after a restart, older messages go to `<logs>/<server>/old/<room>.jsonl`
 - The status bar shows the progress on the right: `[sync 3/12]` while missed messages are fetched, `[files 5]` while attachments are downloaded, `[history 42%]` while the full history is downloaded (`paused` while offline). `/backfill` shows the details per server
 - Scrolling to the top of a window loads older messages, from disk first and then from the server
 - When a server cannot be reached at startup, its windows and history are shown from disk and the client connects in the background, like after a lost connection. With a password login the password is kept in memory until then
