@@ -1,4 +1,5 @@
 #include "app.h"
+#include "config.h"
 #include "fetcher.h"
 #include "files.h"
 #include "http.h"
@@ -640,6 +641,7 @@ static LogRoom *log_sub_room(Server *srv, const Subscription *sub)
 	if (r) {
 		r->type = sub->type;
 		r->open = sub->open;
+		r->fav = sub->fav;
 		if (sub->ts > 0)
 			r->joined = sub->ts;
 		chatlog_set_str(&r->name, sub->name);
@@ -861,6 +863,9 @@ static const char *sub_display_name(const Json *s)
 
 static void label_window(App *app, Window *w)
 {
+	for (size_t i = 0; w->rid && i < w->srv->nsubs; i++)
+		if (strcmp(w->srv->subs[i].rid, w->rid) == 0)
+			w->fav = w->srv->subs[i].fav;
 	if (app->show_usernames || !w->rid)
 		return;
 	for (size_t i = 0; i < w->srv->nsubs; i++) {
@@ -944,6 +949,7 @@ static int load_subscriptions(App *app, Server *srv, int initial)
 		sub->fname = fname && *fname && t[0] == 'd' ? xstrdup(fname) : NULL;
 		sub->type = t[0];
 		sub->open = json_get(s, "open") ? json_bool(json_get(s, "open")) : 1;
+		sub->fav = json_bool(json_get(s, "f"));
 		sub->unread = (int)json_num(json_get(s, "unread"), 0);
 		sub->mentions = (int)json_num(json_get(s, "userMentions"), 0);
 		sub->alert = json_bool(json_get(s, "alert"));
@@ -1003,6 +1009,7 @@ static void subs_from_log(App *app, Server *srv)
 		sub->fname = r->fname ? xstrdup(r->fname) : NULL;
 		sub->type = r->type;
 		sub->open = r->open;
+		sub->fav = r->fav;
 	}
 	qsort(srv->subs, srv->nsubs, sizeof(*srv->subs), sub_cmp);
 	srv->subs_stale = 1;
@@ -1063,6 +1070,18 @@ static Subscription *sub_by_name(Server *srv, const char *name, int want_dm)
 	return NULL;
 }
 
+static void set_fav(App *app, Window *w, int fav)
+{
+	w->fav = fav;
+	for (size_t i = 0; i < w->srv->nsubs; i++)
+		if (strcmp(w->srv->subs[i].rid, w->rid) == 0)
+			w->srv->subs[i].fav = fav;
+	LogRoom *r = chatlog_find(&w->srv->log, w->rid);
+	if (r)
+		r->fav = fav;
+	app->dirty = 1;
+}
+
 static void sync_unread(App *app, Window *w, const Json *sub)
 {
 	const Json *unread = json_get(sub, "unread");
@@ -1112,7 +1131,9 @@ static void on_stream(void *ctx, const char *coll, const char *event, const Json
 			Window *w = rid ? win_by_rid(app, srv, rid) : NULL;
 			if (action && strcmp(action, "removed") != 0 && rid && !w && json_bool(json_get(obj, "open")))
 				load_subscriptions(app, srv, 0);
-			else if (w && w != current(app))
+			else if (w && json_get(obj, "f"))
+				set_fav(app, w, json_bool(json_get(obj, "f")));
+			if (w && w != current(app))
 				sync_unread(app, w, obj);
 		} else if (strcmp(slash, "/rooms-changed") == 0) {
 			const char *id = json_get_str(obj, "_id");
@@ -1634,6 +1655,14 @@ void app_init(App *app)
 	app->view_w = 0;
 	app->view_h = 0;
 	app->preview_rows = 0;
+	app->sidebar = 0;
+	app->sidebar_width = SIDEBAR_WIDTH;
+	app->side_focus = 0;
+	app->side_temp = 0;
+	app->side_filtering = 0;
+	app->side_filter[0] = '\0';
+	app->side_kind = SIDE_ALL;
+	app->side_cursor = 0;
 	app->previews = NULL;
 	app->npreviews = 0;
 	app->preview_ids = 0;
@@ -2534,6 +2563,131 @@ static void cmd_backfill(App *app, const char *arg)
 			 app->backfill_delay / 1000);
 }
 
+void app_sidebar_toggle(App *app)
+{
+	if (app->side_focus) {
+		app->side_temp = 1;
+		app_side_leave(app);
+		return;
+	}
+	app->sidebar = !app->sidebar;
+	ui_redraw_all();
+	app->dirty = 1;
+}
+
+void app_side_move(App *app, long delta)
+{
+	size_t *idx = xcalloc(app->nwins, sizeof(*idx));
+	size_t n = ui_side_list(app, idx);
+	long pos = -1;
+	for (size_t i = 0; i < n; i++)
+		if (idx[i] == app->side_cursor)
+			pos = (long)i;
+	if (n > 0) {
+		pos = pos < 0 ? 0 : pos + delta;
+		if (pos < 0)
+			pos = 0;
+		if (pos >= (long)n)
+			pos = (long)n - 1;
+		app->side_cursor = idx[pos];
+	}
+	free(idx);
+	app->dirty = 1;
+}
+
+void app_side_focus(App *app)
+{
+	if (!app->sidebar) {
+		app->sidebar = 1;
+		app->side_temp = 1;
+		ui_redraw_all();
+	}
+	app->side_focus = 1;
+	app->side_cursor = app->cur;
+	app_side_move(app, 0);
+}
+
+void app_side_leave(App *app)
+{
+	app->side_focus = 0;
+	app->side_filtering = 0;
+	app->side_filter[0] = '\0';
+	if (app->side_temp) {
+		app->sidebar = 0;
+		app->side_temp = 0;
+		ui_redraw_all();
+	}
+	app->dirty = 1;
+}
+
+void app_side_kind(App *app, int dir)
+{
+	app->side_kind = (SideKind)(((int)app->side_kind + dir + SIDE_KINDS) % SIDE_KINDS);
+	app_side_move(app, 0);
+}
+
+void app_side_filter_update(App *app)
+{
+	app_side_move(app, 0);
+}
+
+void app_side_fav(App *app)
+{
+	if (app->side_cursor >= app->nwins)
+		return;
+	Window *w = app->wins[app->side_cursor];
+	if (!w->rid) {
+		app_error(app, current(app), "The status window cannot be a favourite");
+		return;
+	}
+	Buf body;
+	buf_init(&body);
+	buf_puts(&body, "{\"roomId\":");
+	buf_json_str(&body, w->rid);
+	buf_printf(&body, ",\"favorite\":%s}", w->fav ? "false" : "true");
+	Err e;
+	Json *j = rc_post(&w->srv->rc, "/api/v1/rooms.favorite", body.data, e.err, sizeof(e.err));
+	buf_free(&body);
+	if (!j) {
+		app_error(app, current(app), "Could not change the favourite %s: %s", win_label(w), e.err);
+		return;
+	}
+	json_free(j);
+	set_fav(app, w, !w->fav);
+}
+
+void app_side_open(App *app)
+{
+	size_t *idx = xcalloc(app->nwins, sizeof(*idx));
+	size_t n = ui_side_list(app, idx);
+	size_t target = app->cur;
+	for (size_t i = 0; i < n; i++)
+		if (idx[i] == app->side_cursor)
+			target = idx[i];
+	free(idx);
+	app_side_leave(app);
+	app_switch(app, target);
+}
+
+static void cmd_sidebar(App *app, const char *arg)
+{
+	char *end;
+	long n = strtol(arg, &end, 10);
+	if (!*arg) {
+		app_sidebar_toggle(app);
+	} else if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
+		if (app->sidebar != (arg[1] == 'n'))
+			app_sidebar_toggle(app);
+	} else if (end != arg && !*end && n >= SIDEBAR_MIN && n <= SIDEBAR_MAX) {
+		app->sidebar_width = (int)n;
+		app->sidebar = 0;
+		app_sidebar_toggle(app);
+	} else {
+		app_error(app, current(app), "Usage: /sidebar [on|off|width], the width from %d to %d", SIDEBAR_MIN,
+			  SIDEBAR_MAX);
+	}
+}
+
 static void cmd_help(App *app)
 {
 	static const char *help[] = {
@@ -2554,10 +2708,14 @@ static void cmd_help(App *app)
 		"/reconnect              reconnect the realtime connection",
 		"/server [name]          list servers, or pick the one for the status window",
 		"/backfill [on|off]      show the local history, or download the full history",
+		"/sidebar [on|off|n]     toggle the window list on the left, n sets its width",
 		"/quit                   exit",
 		"Keys: Ctrl+G go to a window by number or name, Ctrl+X jump to activity,",
 		"      Ctrl+R select a message to reply in its thread (r) or react to it (+),",
 		"      Ctrl+N/P next/previous, Alt+1..9,0 and Alt+q..o switch windows,",
+		"      Ctrl+B or Alt+B shows or hides the window list on the left, Ctrl+H moves",
+		"      the focus there (j/k, Enter opens, f favourite, / filters, Tab type),",
+		"      Ctrl+L back,",
 		"      PgUp/PgDn or Ctrl+U/D scroll, Ctrl+K/J one line, Enter jumps back down,",
 		"      Ctrl+S scroll mode with vi keys and / search,",
 		"      Ctrl+O write the message in $EDITOR, Tab/Shift+Tab cycle @mentions,",
@@ -2623,6 +2781,8 @@ static void run_command(App *app, const char *line)
 		cmd_upload(app, arg);
 	else if (strcmp(cmd, "backfill") == 0)
 		cmd_backfill(app, arg);
+	else if (strcmp(cmd, "sidebar") == 0)
+		cmd_sidebar(app, arg);
 	else if (strcmp(cmd, "help") == 0)
 		cmd_help(app);
 	else

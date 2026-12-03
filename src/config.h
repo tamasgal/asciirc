@@ -3,6 +3,10 @@
 
 #include <stddef.h>
 
+#define SIDEBAR_MIN 8
+#define SIDEBAR_MAX 60
+#define SIDEBAR_WIDTH 20
+
 typedef struct {
 	char *name;
 	char *server;
@@ -24,6 +28,8 @@ typedef struct {
 	int backfill_all;
 	int backfill_delay;
 	int show_usernames;
+	int sidebar;
+	int sidebar_width;
 	char **highlights;
 	size_t nhighlights;
 	ServerConfig *servers;

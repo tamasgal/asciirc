@@ -155,6 +155,20 @@ void config_parse(Config *cfg, const char *text, const char *path)
 				cfg->backfill_delay = (int)n;
 			continue;
 		}
+		if (strcmp(key, "sidebar") == 0) {
+			cfg->sidebar = truthy(val) || strcmp(val, "on") == 0;
+			continue;
+		}
+		if (strcmp(key, "sidebar_width") == 0) {
+			char *end;
+			long n = strtol(val, &end, 10);
+			if (end == val || *end || n < SIDEBAR_MIN || n > SIDEBAR_MAX)
+				fprintf(stderr, "asciirc: %s:%d: sidebar_width must be a number of columns from %d to %d\n", path,
+					lineno, SIDEBAR_MIN, SIDEBAR_MAX);
+			else
+				cfg->sidebar_width = (int)n;
+			continue;
+		}
 		if (strcmp(key, "highlight") == 0) {
 			if (section >= 0)
 				add_words(&cfg->servers[section].highlights, &cfg->servers[section].nhighlights, val);

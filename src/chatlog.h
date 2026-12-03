@@ -26,6 +26,7 @@ typedef struct {
 	char *file;
 	char type;
 	int open;
+	int fav;
 	char *name;
 	char *fname;
 	char *topic;

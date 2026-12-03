@@ -270,6 +270,68 @@ static void handle_scroll_key(App *app, const Key *k, int page)
 		w->scroll = 0;
 }
 
+static void handle_side_filter_key(App *app, const Key *k)
+{
+	int ctrl = k->type == K_CTRL ? k->c : 0;
+	if (k->type == K_ENTER) {
+		app->side_filtering = 0;
+	} else if (k->type == K_ESC || ctrl == 'c') {
+		app->side_filtering = 0;
+		app->side_filter[0] = '\0';
+		app_side_filter_update(app);
+	} else if (k->type == K_UP || ctrl == 'p') {
+		app_side_move(app, -1);
+	} else if (k->type == K_DOWN || ctrl == 'n') {
+		app_side_move(app, 1);
+	} else if (k->type == K_TAB || k->type == K_BTAB) {
+		app_side_kind(app, k->type == K_TAB ? 1 : -1);
+	} else {
+		prompt_edit(app->side_filter, sizeof(app->side_filter), k);
+		app_side_filter_update(app);
+	}
+}
+
+static void handle_side_key(App *app, const Key *k, int page)
+{
+	if (app->side_filtering) {
+		handle_side_filter_key(app, k);
+		return;
+	}
+	const char *c = k->type == K_CHAR ? k->utf8 : "";
+	int ctrl = k->type == K_CTRL ? k->c : 0;
+	if (k->type == K_UP || strcmp(c, "k") == 0 || ctrl == 'p')
+		app_side_move(app, -1);
+	else if (k->type == K_DOWN || strcmp(c, "j") == 0 || ctrl == 'n')
+		app_side_move(app, 1);
+	else if (k->type == K_PGUP || ctrl == 'u')
+		app_side_move(app, -page);
+	else if (k->type == K_PGDN || ctrl == 'd')
+		app_side_move(app, page);
+	else if (k->type == K_HOME || strcmp(c, "g") == 0)
+		app_side_move(app, -(1L << 30));
+	else if (k->type == K_END || strcmp(c, "G") == 0)
+		app_side_move(app, 1L << 30);
+	else if (k->type == K_ENTER || k->type == K_RIGHT || strcmp(c, "l") == 0)
+		app_side_open(app);
+	else if (strcmp(c, " ") == 0)
+		app_switch(app, app->side_cursor);
+	else if (strcmp(c, "f") == 0 || strcmp(c, "F") == 0)
+		app_side_fav(app);
+	else if (strcmp(c, "/") == 0) {
+		app->side_filtering = 1;
+		app->side_filter[0] = '\0';
+		app_side_filter_update(app);
+	} else if (k->type == K_TAB || k->type == K_BTAB)
+		app_side_kind(app, k->type == K_TAB ? 1 : -1);
+	else if (ctrl == 'b')
+		app_sidebar_toggle(app);
+	else if (k->type == K_ESC && app->side_filter[0]) {
+		app->side_filter[0] = '\0';
+		app_side_filter_update(app);
+	} else if (k->type == K_ESC || strcmp(c, "q") == 0 || ctrl == 'l' || ctrl == 'c')
+		app_side_leave(app);
+}
+
 static void compose(App *app)
 {
 	char *text;
@@ -287,7 +349,7 @@ static void compose(App *app)
 static int prompt_active(const App *app)
 {
 	return app->goto_active || app->react_active || app->sel_id || app->scroll_mode || app->upload_n ||
-	       app->view_active;
+	       app->view_active || app->side_focus;
 }
 
 static void handle_key(App *app, const Key *k);
@@ -348,6 +410,8 @@ static void handle_key(App *app, const Key *k)
 	if (prompt_active(app)) {
 		if (app->view_active)
 			handle_view_key(app, k);
+		else if (app->side_focus)
+			handle_side_key(app, k, page);
 		else if (app->goto_active)
 			handle_goto_key(app, k);
 		else if (app->react_active)
@@ -399,6 +463,8 @@ static void handle_key(App *app, const Key *k)
 		const char *p = k->c ? strchr(keys, k->c) : NULL;
 		if (k->c == 'a')
 			app_jump_activity(app);
+		else if (k->c == 'b' || k->c == 'B')
+			app_sidebar_toggle(app);
 		else if (p)
 			app_switch(app, (size_t)(p - keys));
 		break;
@@ -416,6 +482,10 @@ static void handle_key(App *app, const Key *k)
 			app_goto_update(app);
 		} else if (k->c == 'x')
 			app_jump_activity(app);
+		else if (k->c == 'b')
+			app_sidebar_toggle(app);
+		else if (k->c == 'h')
+			app_side_focus(app);
 		else if (k->c == 'r')
 			app_select_start(app);
 		else if (k->c == 's')
@@ -663,6 +733,9 @@ int main(int argc, char **argv)
 	app.show_usernames = cfg.show_usernames;
 	app.gfx = gfx_detect(cfg.images);
 	app.preview_rows = cfg.previews ? atoi(cfg.previews) : 8;
+	app.sidebar = cfg.sidebar;
+	if (cfg.sidebar_width > 0)
+		app.sidebar_width = cfg.sidebar_width;
 	app.downloads = downloads_dir(cfg.downloads);
 	const char *env_logs = getenv("ASCIIRC_LOGS");
 	const char *env_backfill = getenv("ASCIIRC_BACKFILL");

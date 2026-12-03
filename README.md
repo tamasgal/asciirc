@@ -76,6 +76,7 @@ Options:
 - `backfill = on`: also download the full history of every room, see below
 - `backfill_limit = joined|all`: download the history back to the time you joined each room (default), or all of it
 - `backfill_delay`: seconds between two requests of the full history download, default 10
+- `sidebar = on`: show the window list on the left at startup, `sidebar_width` sets its width in columns (default 20)
 - `highlight`: comma separated keywords that highlight a message like a mention. Case does not matter and only whole words match. At the top they apply to all servers, in a `[name]` section only to that server, in addition to the global ones. Your username always highlights. Can be given several times
 
 `./asciirc -S work` connects to the `[work]` server only.
@@ -99,6 +100,8 @@ Windows:
 - The `[Act: ...]` list in the status bar shows windows with activity: mentions, direct messages and highlight keywords first in the highlight colour, then windows with new messages in bold, then windows with only joins and other events dimmed. The number in brackets counts unread messages
 - When you switch to a window with unread messages, a `-- new messages ---` line marks where you left off
 - `Ctrl+N` / `Ctrl+P` next / previous window
+- `Ctrl+B` or `Alt+B` (or `/sidebar`) shows or hides the sidebar on the left, a list of all windows with their numbers and unread counts, grouped by server when there are several. The current window is highlighted, rooms with unread messages, mentions or direct messages are shown in the same colours as in the `[Act: ...]` list. It is hidden while the terminal is too narrow, `/sidebar 30` sets the width
+- `Ctrl+H` moves the focus to the sidebar (showing it until you leave, if it is off): `j` / `k` move, `Ctrl+U` / `Ctrl+D` half page, `g` / `G` top / bottom, `Enter` opens the window and goes back to the messages, `Space` opens it and stays in the sidebar, `f` marks the room as a favourite or removes the mark (the Rocket.Chat favourite, shared with the web client), `Tab` / `Shift+Tab` cycle the type shown (all, channels, direct messages, group messages, favourites), `/` filters by name as you type (`Enter` keeps the filter, `Esc` clears it), `Ctrl+L`, `Esc` or `q` go back to the messages. Favourites are listed at the top and shown with every type. The type stays selected after leaving, the name filter does not. If your terminal sends `Ctrl+H` for Backspace (`stty erase ^H`), Backspace keeps working and `Ctrl+H` is not available
 - `PgUp` / `PgDn` or `Ctrl+U` / `Ctrl+D` scroll half a page, `Ctrl+K` / `Ctrl+J` one line. While scrolled up, `Enter` jumps back to the bottom and keeps what you typed
 - `Ctrl+S` scroll mode: `j` / `k` line, `Ctrl+U` / `Ctrl+D` half page, `Ctrl+B` / `Ctrl+F` page, `g` / `G` top / bottom, `/` searches older lines as you type (`Enter` keeps the match, `Esc` cancels), `n` / `N` next older / newer match, `q` or `Esc` leaves and jumps back to the bottom
 
@@ -129,7 +132,7 @@ Local history:
 - When a server cannot be reached at startup, its windows and history are shown from disk and the client connects in the background, like after a lost connection. With a password login the password is kept in memory until then
 - Edits and deletions of old messages made while the client was not running are not picked up
 
-Commands: `/join #channel`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/quit`.
+Commands: `/join #channel`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/sidebar [on|off|width]`, `/quit`.
 
 ## License
 

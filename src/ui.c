@@ -18,6 +18,7 @@
 #include <wchar.h>
 
 static struct termios saved_termios;
+static int erase_is_bs;
 static int term_active;
 static volatile sig_atomic_t resized;
 static int rows = 24, cols = 80;
@@ -88,6 +89,7 @@ int ui_init(void)
 		return -1;
 	if (tcgetattr(STDIN_FILENO, &saved_termios) < 0)
 		return -1;
+	erase_is_bs = saved_termios.c_cc[VERASE] == 0x08;
 	if (enter_raw() < 0)
 		return -1;
 	term_active = 1;
@@ -1198,15 +1200,15 @@ static char *render_day_change(time_t ts)
 	return buf_steal(&row);
 }
 
-static char *render_new_marker(void)
+static char *render_new_marker(int width)
 {
 	static const char label[] = "-- new messages ";
 	Buf row;
 	buf_init(&row);
 	style(&row, theme->hl_nick);
-	int n = cols < (int)sizeof(label) - 1 ? cols : (int)sizeof(label) - 1;
+	int n = width < (int)sizeof(label) - 1 ? width : (int)sizeof(label) - 1;
 	buf_append(&row, label, (size_t)n);
-	for (; n < cols; n++)
+	for (; n < width; n++)
 		buf_putc(&row, '-');
 	style(&row, NULL);
 	return buf_steal(&row);
@@ -1511,7 +1513,7 @@ static size_t nshown;
 static unsigned shown_epoch, kitty_epoch;
 
 /* previews are only sent again when their layout changed, otherwise their rows are left alone */
-static size_t visible_previews(App *app, const RowList *all, int scroll, int visible, Shown *sh)
+static size_t visible_previews(App *app, const RowList *all, int scroll, int visible, int left, Shown *sh)
 {
 	size_t n = 0;
 	for (size_t i = 0; i < all->nplaces && n < SHOWN_MAX; i++) {
@@ -1521,7 +1523,7 @@ static size_t visible_previews(App *app, const RowList *all, int scroll, int vis
 		int to = visible - row < pl->r ? visible - row : pl->r;
 		if (to <= from || (app->gfx == GFX_ITERM && (from > 0 || to < pl->r)))
 			continue;
-		sh[n++] = (Shown){ pl->p, pl->p->id, row, pl->col, pl->c, pl->r, from, to };
+		sh[n++] = (Shown){ pl->p, pl->p->id, row, left + pl->col, pl->c, pl->r, from, to };
 	}
 	return n;
 }
@@ -1562,8 +1564,9 @@ static void hide_previews(App *app, Buf *out)
 	shown_epoch = 0;
 }
 
-static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
+static void draw_messages(App *app, Window *w, Buf *out, int top, int height, int left)
 {
+	int width = cols - left;
 	const char *sel_id = app->sel_id;
 	size_t hit = app->scroll_mode ? app->search_hit : 0;
 	int *reveal = &app->search_reveal;
@@ -1581,7 +1584,7 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 	for (size_t i = w->nlines; i > 0 && (all.n < (size_t)(height + w->scroll) || (sel && (i >= sel || *reveal))); i--) {
 		rendered++;
 		RowList one = { NULL, 0, 0, NULL, 0 };
-		render_line(app, srv, &w->lines[i - 1], cols, &one, i == sel);
+		render_line(app, srv, &w->lines[i - 1], width, &one, i == sel);
 		if (i == sel) {
 			sel_lo = all.n;
 			sel_hi = all.n + one.n;
@@ -1596,7 +1599,7 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 		free(one.rows);
 		free(one.places);
 		if (i > 1 && w->marker && w->lines[i - 2].ts <= w->marker && w->lines[i - 1].ts > w->marker)
-			rows_push(&all, render_new_marker());
+			rows_push(&all, render_new_marker(width));
 		if (i > 1 && day_key(w->lines[i - 2].ts) != day_key(w->lines[i - 1].ts))
 			rows_push(&all, render_day_change(w->lines[i - 1].ts));
 	}
@@ -1621,7 +1624,7 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 	if (visible > height)
 		visible = height;
 	Shown now[SHOWN_MAX];
-	size_t nnow = visible_previews(app, &all, w->scroll, visible, now);
+	size_t nnow = visible_previews(app, &all, w->scroll, visible, left, now);
 	int same = shown_epoch == gfx_epoch && nnow == nshown;
 	for (size_t i = 0; same && i < nnow; i++)
 		same = now[i].id == shown[i].id && now[i].row == shown[i].row && now[i].col == shown[i].col &&
@@ -1635,7 +1638,7 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 			covered = r >= now[i].row + now[i].from && r < now[i].row + now[i].to;
 		if (covered)
 			continue;
-		buf_printf(out, "\x1b[%d;1H", top + r);
+		buf_printf(out, "\x1b[%d;%dH", top + r, left + 1);
 		style(out, NULL);
 		if (r < visible) {
 			size_t idx = (size_t)(w->scroll + visible - 1 - r);
@@ -1653,6 +1656,234 @@ static void draw_messages(App *app, Window *w, Buf *out, int top, int height)
 		free(all.rows[i]);
 	free(all.rows);
 	free(all.places);
+}
+
+static int contains_nocase(const char *hay, const char *needle)
+{
+	size_t n = strlen(needle);
+	for (; *hay; hay++)
+		if (strncasecmp_ascii(hay, needle, n) == 0)
+			return 1;
+	return 0;
+}
+
+/* a direct message with several people is named after all their usernames, joined by ", " */
+static SideKind side_kind_of(const Window *w)
+{
+	if (w->type == 'c' || w->type == 'p')
+		return SIDE_CHANNELS;
+	if (w->type == 'd')
+		return strstr(w->name, ", ") ? SIDE_GROUPS : SIDE_DIRECT;
+	return SIDE_ALL;
+}
+
+const char *ui_side_kind_name(SideKind k)
+{
+	switch (k) {
+	case SIDE_CHANNELS: return "channels";
+	case SIDE_DIRECT: return "direct";
+	case SIDE_GROUPS: return "groups";
+	case SIDE_FAVS: return "favourites";
+	default: return "all";
+	}
+}
+
+/* favourites are shown in every type */
+static int side_match(const App *app, const Window *w)
+{
+	if (app->side_kind == SIDE_FAVS ? !w->fav : app->side_kind != SIDE_ALL && !w->fav && side_kind_of(w) != app->side_kind)
+		return 0;
+	const char *q = app->side_filter;
+	return !*q || contains_nocase(w->name, q) || (w->label && contains_nocase(w->label, q));
+}
+
+size_t ui_side_list(const App *app, size_t *idx)
+{
+	size_t n = 0;
+	if (side_match(app, app->wins[0]))
+		idx[n++] = 0;
+	for (int fav = 1; fav >= 0; fav--)
+		for (size_t s = 0; s < app->nservers; s++)
+			for (size_t i = 1; i < app->nwins; i++) {
+				const Window *w = app->wins[i];
+				if (w->srv == app->servers[s] && w->fav == fav && side_match(app, w))
+					idx[n++] = i;
+			}
+	return n;
+}
+
+/* columns taken by the sidebar and its separator, none when it is off or the terminal is too narrow */
+static int sidebar_cols(const App *app)
+{
+	if (!app->sidebar || app->sidebar_width + 1 + (app->side_focus ? 10 : 30) > cols)
+		return 0;
+	return app->sidebar_width + 1;
+}
+
+/* a header row has srv (a server's rooms) or title set */
+typedef struct {
+	const Server *srv;
+	const char *title;
+	size_t win;
+	int tagged;
+} SideEntry;
+
+/* the filtered windows with a header row whenever the server changes, when there are several */
+static size_t side_entries(const App *app, SideEntry *e)
+{
+	size_t *idx = xcalloc(app->nwins, sizeof(*idx));
+	size_t m = ui_side_list(app, idx), n = 0;
+	int favs = 0;
+	for (size_t i = 0; i < m && app->side_kind != SIDE_FAVS; i++)
+		favs |= app->wins[idx[i]]->fav;
+	const Server *last = NULL;
+	for (size_t i = 0; i < m; i++) {
+		const Window *w = app->wins[idx[i]];
+		if (w->fav) {
+			if (favs && (i == 0 || !app->wins[idx[i - 1]]->fav))
+				e[n++] = (SideEntry){ NULL, "favourites", 0, 0 };
+			e[n++] = (SideEntry){ NULL, NULL, idx[i], app->nservers > 1 };
+			continue;
+		}
+		if ((app->nservers > 1 || favs) && w->srv && w->srv != last)
+			e[n++] = (SideEntry){ w->srv, NULL, 0, 0 };
+		if (w->srv)
+			last = w->srv;
+		e[n++] = (SideEntry){ NULL, NULL, idx[i], 0 };
+	}
+	free(idx);
+	return n;
+}
+
+/* the colours of a bar style without its background or reverse video, to use them outside a bar */
+static void bar_fg(const char *params, char *out, size_t n)
+{
+	char tmp[256];
+	snprintf(tmp, sizeof(tmp), "%s", params);
+	size_t len = 0;
+	out[0] = '\0';
+	char *save = NULL;
+	for (char *t = strtok_r(tmp, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+		if (strcmp(t, "48") == 0) {
+			char *mode = strtok_r(NULL, ";", &save);
+			for (int k = mode && strcmp(mode, "2") == 0 ? 3 : 1; k > 0; k--)
+				strtok_r(NULL, ";", &save);
+			continue;
+		}
+		if (strcmp(t, "7") == 0)
+			continue;
+		int w = snprintf(out + len, n - len, "%s%s", len ? ";" : "", t);
+		if (w < 0 || (size_t)w >= n - len)
+			break;
+		len += (size_t)w;
+	}
+}
+
+static void put_side_window(const App *app, Buf *out, size_t idx, int tagged, int width, int numw)
+{
+	const Window *win = app->wins[idx];
+	int cur = idx == app->cur;
+	int marked = app->side_focus && idx == app->side_cursor;
+	char st[256] = "";
+	if (marked)
+		snprintf(st, sizeof(st), "%s", theme->bar_hint);
+	else if (cur)
+		snprintf(st, sizeof(st), "%s;1", theme->bar);
+	else if (win->activity == ACT_HIGHLIGHT)
+		bar_fg(theme->bar_hl, st, sizeof(st));
+	else if (win->activity == ACT_MSG)
+		bar_fg(theme->bar_act, st, sizeof(st));
+	char num[32], count[32] = "";
+	snprintf(num, sizeof(num), "%*zu ", numw, idx + 1);
+	if (win->unread > 0 && !cur)
+		snprintf(count, sizeof(count), " %d", win->unread);
+	int cw = (int)strlen(count);
+	style(out, *st ? st : theme->time);
+	int w = put_trunc(out, num, width);
+	style(out, st);
+	Buf label;
+	buf_init(&label);
+	if (tagged)
+		buf_printf(&label, "%s/", win->srv->name);
+	buf_puts(&label, win_label(win));
+	w += put_trunc(out, label.data, width - w - cw > 0 ? width - w - cw : 0);
+	buf_free(&label);
+	if (w + cw <= width) {
+		put_spaces(out, width - w - cw);
+		buf_puts(out, count);
+	} else {
+		put_spaces(out, width - w);
+	}
+}
+
+/* every window in number order, grouped by server when there are several, scrolled to keep the
+   current window (or the cursor while the sidebar has the focus) visible */
+static void draw_sidebar(App *app, Buf *out, int top, int height, int width)
+{
+	static size_t offset;
+	width--;
+	int header = app->side_kind != SIDE_ALL || app->side_filter[0] || app->side_filtering;
+	if (header) {
+		buf_printf(out, "\x1b[%d;1H", top);
+		style(out, theme->info);
+		Buf h;
+		buf_init(&h);
+		buf_puts(&h, ui_side_kind_name(app->side_kind));
+		if (app->side_filter[0] || app->side_filtering)
+			buf_printf(&h, " /%s", app->side_filter);
+		put_spaces(out, width - put_trunc(out, h.data, width));
+		buf_free(&h);
+		buf_putc(out, ' ');
+		style(out, theme->daychange);
+		buf_putc(out, '|');
+		top++;
+		height--;
+	}
+	SideEntry *e = xcalloc(2 * app->nwins + 1, sizeof(*e));
+	size_t n = side_entries(app, e);
+	size_t target = app->side_focus ? app->side_cursor : app->cur;
+	size_t cur = n;
+	for (size_t i = 0; i < n; i++)
+		if (!e[i].srv && !e[i].title && e[i].win == target)
+			cur = i;
+	if (cur < n) {
+		size_t lo = cur > 0 && (e[cur - 1].srv || e[cur - 1].title) ? cur - 1 : cur;
+		if (lo < offset)
+			offset = lo;
+		if (cur >= offset + (size_t)height)
+			offset = cur - (size_t)height + 1;
+	}
+	if (offset + (size_t)height > n)
+		offset = n > (size_t)height ? n - (size_t)height : 0;
+	char numw_buf[32];
+	int numw = snprintf(numw_buf, sizeof(numw_buf), "%zu", app->nwins);
+	for (int r = 0; r < height; r++) {
+		size_t i = offset + (size_t)r;
+		buf_printf(out, "\x1b[%d;1H", top + r);
+		style(out, NULL);
+		if (i >= n) {
+			if (n == 0 && r == 0) {
+				style(out, theme->daychange);
+				put_spaces(out, width - put_trunc(out, " no match", width));
+			} else {
+				put_spaces(out, width);
+			}
+		} else if (e[i].title) {
+			style(out, theme->info);
+			put_spaces(out, width - put_trunc(out, e[i].title, width));
+		} else if (e[i].srv) {
+			style(out, e[i].srv->rc.state == DDP_READY ? theme->info : theme->daychange);
+			put_spaces(out, width - put_trunc(out, e[i].srv->name, width));
+		} else {
+			put_side_window(app, out, e[i].win, e[i].tagged, width, numw);
+		}
+		style(out, NULL);
+		buf_putc(out, ' ');
+		style(out, theme->daychange);
+		buf_putc(out, '|');
+	}
+	style(out, NULL);
+	free(e);
 }
 
 static int draw_prompt(Buf *out, int row, const char *label, const char *text, const char *hint)
@@ -1771,6 +2002,15 @@ static int draw_input(App *app, Buf *out, int row)
 		buf_free(&size);
 		return draw_prompt(out, row, "view", app->view_name, hint);
 	}
+	if (app->side_focus && app->side_filtering)
+		return draw_prompt(out, row, "filter", app->side_filter,
+				   "type to filter, Up/Down move, Enter keeps, Esc clears");
+	if (app->side_focus) {
+		char hint[160];
+		snprintf(hint, sizeof(hint), "j/k move, Enter opens, Space shows, f favourite, / filter, Tab type (%s), ^L back",
+			 ui_side_kind_name(app->side_kind));
+		return draw_prompt(out, row, "sidebar", app->side_filter, hint);
+	}
 	if (app->sel_id)
 		return draw_prompt(out, row, "select", "",
 				   "Up/Down move, Enter or r reply in thread, + react, o open attachment, Esc cancels");
@@ -1871,7 +2111,10 @@ void ui_draw(App *app)
 			image_shown = GFX_NONE;
 			gfx_epoch++;
 		}
-		draw_messages(app, w, &out, 2, rows - 3);
+		int left = sidebar_cols(app);
+		if (left)
+			draw_sidebar(app, &out, 2, rows - 3, left - 1);
+		draw_messages(app, w, &out, 2, rows - 3, left);
 	}
 	draw_status(app, &out, rows - 1);
 	int col = draw_input(app, &out, rows);
@@ -1987,7 +2230,7 @@ size_t ui_parse_keys(const char *buf, size_t n, Key *keys, size_t max)
 		} else if (c == '\r') {
 			k.type = K_ENTER;
 			i++;
-		} else if (c == 0x7f || c == 0x08) {
+		} else if (c == 0x7f || (c == 0x08 && erase_is_bs)) {
 			k.type = K_BACKSPACE;
 			i++;
 		} else if (c == '\t') {

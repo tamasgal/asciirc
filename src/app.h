@@ -74,6 +74,7 @@ typedef struct {
 	int want_older;
 	int older_done;
 	int needs_read;
+	int fav;
 	time_t seen;
 	time_t marker;
 } Window;
@@ -89,6 +90,7 @@ typedef struct {
 	char *fname;
 	char type;
 	int open;
+	int fav;
 	int unread;
 	int mentions;
 	int alert;
@@ -161,6 +163,15 @@ typedef struct {
 	long long back_at;
 } Fetch;
 
+typedef enum {
+	SIDE_ALL,
+	SIDE_CHANNELS,
+	SIDE_DIRECT,
+	SIDE_GROUPS,
+	SIDE_FAVS,
+	SIDE_KINDS
+} SideKind;
+
 typedef struct App {
 	Server **servers;
 	size_t nservers;
@@ -213,6 +224,14 @@ typedef struct App {
 	int view_w;
 	int view_h;
 	int preview_rows;
+	int sidebar;
+	int sidebar_width;
+	int side_focus;
+	int side_temp;
+	int side_filtering;
+	char side_filter[64];
+	SideKind side_kind;
+	size_t side_cursor;
 	Preview **previews;
 	size_t npreviews;
 	unsigned preview_ids;
@@ -261,6 +280,14 @@ void app_attachment_open(App *app);
 void app_view_step(App *app, int dir);
 void app_view_save(App *app, int open);
 void app_view_close(App *app);
+void app_sidebar_toggle(App *app);
+void app_side_focus(App *app);
+void app_side_leave(App *app);
+void app_side_move(App *app, long delta);
+void app_side_kind(App *app, int dir);
+void app_side_filter_update(App *app);
+void app_side_open(App *app);
+void app_side_fav(App *app);
 void app_ddp_tick(App *app);
 void app_ddp_readable(App *app, Server *srv);
 int app_older_pending(const App *app);

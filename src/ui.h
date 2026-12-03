@@ -42,6 +42,9 @@ void ui_draw(App *app);
 /* history gap fill or full download is working, the status bar shows a spinner */
 int ui_sync_busy(const App *app);
 void ui_redraw_all(void);
+/* the windows the sidebar lists with its current filters, as indices into App.wins */
+size_t ui_side_list(const App *app, size_t *idx);
+const char *ui_side_kind_name(SideKind k);
 
 int ui_set_theme(const char *name);
 const char *ui_theme_name(void);

@@ -179,9 +179,9 @@ static void load_rooms(ChatLog *log)
 				r->count = count;
 				r->done = done;
 				r->lm = -1;
-				char *f[5] = { NULL };
+				char *f[6] = { NULL };
 				char *p = r->file;
-				for (int k = 0; k < 5 && (p = strchr(p, '\t')) != NULL; k++) {
+				for (int k = 0; k < 6 && (p = strchr(p, '\t')) != NULL; k++) {
 					*p++ = '\0';
 					f[k] = p;
 				}
@@ -191,6 +191,7 @@ static void load_rooms(ChatLog *log)
 				chatlog_set_str(&r->name, f[2]);
 				chatlog_set_str(&r->fname, f[3]);
 				chatlog_set_str(&r->topic, f[4]);
+				r->fav = f[5] && strcmp(f[5], "1") == 0;
 			}
 			line = next;
 		}
@@ -966,6 +967,7 @@ int chatlog_save(const ChatLog *log)
 		put_field(&b, r->name);
 		put_field(&b, r->fname);
 		put_field(&b, r->topic);
+		put_field(&b, r->fav ? "1" : "0");
 		buf_putc(&b, '\n');
 	}
 	char *path = path_in(log, NULL, "rooms", "");
