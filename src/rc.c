@@ -179,8 +179,12 @@ static int fetch(Rc *rc, const char *link, Buf *out, int fd, int *status, char *
 		int r = !out ? http_download(&u, path, h.data, fd, &resp, err, errlen)
 				: http_request(&u, "GET", path, h.data, NULL, NULL, 0, &resp, err, errlen);
 		buf_free(&h);
-		if (r < 0)
+		if (r < 0) {
+			if (status)
+				*status = resp.status;
+			http_response_free(&resp);
 			break;
+		}
 		if (resp.status >= 300 && resp.status < 400 && resp.location) {
 			free(cur);
 			cur = xstrdup(resp.location);

@@ -10,6 +10,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define FETCH_TRIES 3
+
 /* runs in the forked child: downloads to <path>.part, renames it when complete, reports "status error" on failure */
 static void child(Server *srv, const char *link, const char *path, int wfd)
 {
@@ -139,6 +141,13 @@ static void finish(App *app)
 	} else if (status == 404 || status == 403 || status == 410) {
 		app_error(app, NULL, "[%s] Could not download %s: %s, skipped", ft->srv->name, name, why);
 		chatlog_file_done(log, ft->link);
+	} else if (status >= 200 && status < 300) {
+		/* the server answered but broke off the body, which tends to repeat for the same file */
+		if (chatlog_file_partial(log, ft->link) >= FETCH_TRIES) {
+			app_error(app, NULL, "[%s] Could not download %s: %s %d times, given up (listed in files.failed)",
+				  ft->srv->name, name, why, FETCH_TRIES);
+			chatlog_file_give_up(log, ft->link);
+		}
 	} else {
 		LogFile *f = queued(log, ft->link);
 		if (f)

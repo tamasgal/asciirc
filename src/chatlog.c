@@ -227,14 +227,15 @@ static void save_files(const ChatLog *log)
 	Buf b;
 	buf_init(&b);
 	for (size_t i = 0; i < log->nfiles; i++)
-		buf_printf(&b, "%s\t%s\t%d\n", log->files[i].link, log->files[i].path, log->files[i].backfill);
+		buf_printf(&b, "%s\t%s\t%d\t%d\n", log->files[i].link, log->files[i].path, log->files[i].backfill,
+			   log->files[i].tries);
 	char *path = path_in(log, NULL, "files.pending", "");
 	write_file(path, &b);
 	free(path);
 	buf_free(&b);
 }
 
-static void add_file(ChatLog *log, const char *link, const char *path, int backfill)
+static void add_file(ChatLog *log, const char *link, const char *path, int backfill, int tries)
 {
 	log->files = xrealloc(log->files, (log->nfiles + 1) * sizeof(*log->files));
 	LogFile *f = &log->files[log->nfiles++];
@@ -242,6 +243,7 @@ static void add_file(ChatLog *log, const char *link, const char *path, int backf
 	f->path = xstrdup(path);
 	f->backfill = backfill;
 	f->failed = 0;
+	f->tries = tries;
 }
 
 static void load_files(ChatLog *log)
@@ -260,7 +262,8 @@ static void load_files(ChatLog *log)
 				dropped = 1;
 			} else if (t2) {
 				*t1 = *t2 = '\0';
-				add_file(log, line, t1 + 1, atoi(t2 + 1));
+				char *t3 = strchr(t2 + 1, '\t');
+				add_file(log, line, t1 + 1, atoi(t2 + 1), t3 ? atoi(t3 + 1) : 0);
 				Buf part;
 				buf_init(&part);
 				buf_printf(&part, "%s.part", t1 + 1);
@@ -604,7 +607,7 @@ static void queue_files(ChatLog *log, const Json *m, int backfill)
 			continue;
 		}
 		path = file_path(log, link);
-		add_file(log, link, path, backfill);
+		add_file(log, link, path, backfill, 0);
 		free(path);
 		added = 1;
 	}
@@ -993,6 +996,38 @@ void chatlog_file_done(ChatLog *log, const char *link)
 		save_files(log);
 		return;
 	}
+}
+
+int chatlog_file_partial(ChatLog *log, const char *link)
+{
+	for (size_t i = 0; i < log->nfiles; i++) {
+		if (strcmp(log->files[i].link, link) != 0)
+			continue;
+		LogFile f = log->files[i];
+		f.tries++;
+		memmove(&log->files[i], &log->files[i + 1], (log->nfiles - i - 1) * sizeof(*log->files));
+		log->files[log->nfiles - 1] = f;
+		save_files(log);
+		return f.tries;
+	}
+	return 0;
+}
+
+void chatlog_file_give_up(ChatLog *log, const char *link)
+{
+	for (size_t i = 0; i < log->nfiles; i++) {
+		if (strcmp(log->files[i].link, link) != 0)
+			continue;
+		char *path = path_in(log, NULL, "files.failed", "");
+		FILE *f = fopen(path, "a");
+		if (f) {
+			fprintf(f, "%s\t%s\n", link, log->files[i].path);
+			fclose(f);
+		}
+		free(path);
+		break;
+	}
+	chatlog_file_done(log, link);
 }
 
 int chatlog_backfill_open(const LogRoom *r, int to_join)

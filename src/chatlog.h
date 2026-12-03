@@ -50,6 +50,7 @@ typedef struct {
 	char *path;
 	int backfill;
 	int failed;
+	int tries;
 } LogFile;
 
 typedef struct {
@@ -87,6 +88,10 @@ int chatlog_save(const ChatLog *log);
 char *chatlog_file(const ChatLog *log, const char *link);
 LogFile *chatlog_next_file(ChatLog *log, int backfill);
 void chatlog_file_done(ChatLog *log, const char *link);
+/* counts a download the server broke off and moves the file to the end of the queue, returns the count so far */
+int chatlog_file_partial(ChatLog *log, const char *link);
+/* drops a file from the queue and lists it in files.failed */
+void chatlog_file_give_up(ChatLog *log, const char *link);
 /* the full history download has more to fetch, with to_join only back to the join time */
 int chatlog_backfill_open(const LogRoom *r, int to_join);
 void chatlog_progress(const ChatLog *log, int to_join, long long *have, long long *total, int *open);
