@@ -110,7 +110,7 @@ Messages:
 - `Ctrl+R` select a message, `Up` / `Down` move the selection
 - `r` or `Enter` reply in its thread, `Esc` cancels the reply
 - `+` react: type an emoji name, `Tab` cycles matches, `Enter` sends, the same emoji again removes it
-- `Tab` completes @mentions
+- `Tab` completes @mentions, and the argument of `/join` (channels), `/part`, `/close`, `/window` (open windows), `/query`, `/whois` (users) and `/msg` (users, or open channels after `#`)
 - `Ctrl+C` clears the input
 - `Ctrl+O` (or `Ctrl+M` in terminals with the kitty keyboard protocol) opens the input in `$EDITOR` (default `vi`) to write a longer message. Save and quit to put it into the input, `Enter` sends it. Quitting without saving keeps the input as it was
 - Pasted text with several lines stays in the input (newlines show as `^J`) and is sent as one message
@@ -132,7 +132,7 @@ Local history:
 - When a server cannot be reached at startup, its windows and history are shown from disk and the client connects in the background, like after a lost connection. With a password login the password is kept in memory until then
 - Edits and deletions of old messages made while the client was not running are not picked up
 
-Commands: `/join #channel`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/sidebar [on|off|width]`, `/quit`.
+Commands: `/join #channel`, `/create [-p] #channel [user...]`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/sidebar [on|off|width]`, `/quit`.
 
 ## License
 
