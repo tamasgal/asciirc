@@ -189,7 +189,7 @@ typedef struct App {
 	size_t comp_idx;
 	size_t comp_start;
 	size_t comp_len;
-	int comp_paths;
+	int comp_mode;
 	int goto_active;
 	char goto_text[64];
 	long goto_match;

@@ -1640,7 +1640,7 @@ void app_init(App *app)
 	app->search_hit = 0;
 	app->search_reveal = 0;
 	app->search_failed = 0;
-	app->comp_paths = 0;
+	app->comp_mode = 0;
 	app->pasting = 0;
 	buf_init(&app->paste);
 	app->upload_paths = NULL;
@@ -2135,6 +2135,69 @@ static void cmd_join(App *app, const char *arg)
 	json_free(info);
 	app_switch(app, win_index(app, w));
 	load_subscriptions(app, srv, 0);
+}
+
+static void cmd_create(App *app, const char *arg)
+{
+	Server *srv = cur_srv(app);
+	int priv = 0;
+	if (strncmp(arg, "-p", 2) == 0 && (arg[2] == ' ' || !arg[2])) {
+		priv = 1;
+		arg += 2;
+		while (*arg == ' ')
+			arg++;
+	}
+	if (*arg == '#')
+		arg++;
+	size_t n = strcspn(arg, " ");
+	if (n == 0) {
+		app_error(app, current(app), "Usage: /create [-p] #channel [user...]");
+		return;
+	}
+	char *name = xstrndup(arg, n);
+	Buf body;
+	buf_init(&body);
+	buf_puts(&body, "{\"name\":");
+	buf_json_str(&body, name);
+	buf_puts(&body, ",\"members\":[");
+	int first = 1;
+	for (const char *p = arg + n; *p;) {
+		while (*p == ' ')
+			p++;
+		if (*p == '@')
+			p++;
+		size_t m = strcspn(p, " ");
+		if (m == 0)
+			continue;
+		char *user = xstrndup(p, m);
+		if (!first)
+			buf_putc(&body, ',');
+		buf_json_str(&body, user);
+		free(user);
+		first = 0;
+		p += m;
+	}
+	buf_puts(&body, "]}");
+	Err e;
+	Json *j = rc_post(&srv->rc, priv ? "/api/v1/groups.create" : "/api/v1/channels.create", body.data, e.err, sizeof(e.err));
+	buf_free(&body);
+	if (!j) {
+		app_error(app, current(app), "Cannot create #%s: %s", name, e.err);
+		free(name);
+		return;
+	}
+	const Json *room = json_get(j, priv ? "group" : "channel");
+	const char *rid = json_get_str(room, "_id");
+	const char *rname = json_get_str(room, "name");
+	if (rid) {
+		Window *w = open_window(app, srv, rid, rname ? rname : name, priv ? 'p' : 'c');
+		app_switch(app, win_index(app, w));
+		load_subscriptions(app, srv, 0);
+	} else {
+		app_error(app, current(app), "Created #%s, but the server sent no room id", name);
+	}
+	json_free(j);
+	free(name);
 }
 
 static Window *target_window(App *app, const char *arg)
@@ -2692,6 +2755,7 @@ static void cmd_help(App *app)
 {
 	static const char *help[] = {
 		"/join #channel          join a channel or switch to it",
+		"/create [-p] #name ...  create a channel (-p private), invite the users after it",
 		"/part [#channel]        leave a channel (closes a direct message)",
 		"/close [#channel]       hide a room without leaving it",
 		"/query user [message]   open a direct message",
@@ -2735,12 +2799,19 @@ static void run_command(App *app, const char *line)
 	for (size_t i = 0; i < n; i++)
 		cmd[i] = (char)tolower((unsigned char)line[i]);
 	cmd[n] = '\0';
-	const char *arg = line + strcspn(line, " ");
-	while (*arg == ' ')
-		arg++;
+	const char *rest = line + strcspn(line, " ");
+	while (*rest == ' ')
+		rest++;
+	size_t alen = strlen(rest);
+	while (alen > 0 && rest[alen - 1] == ' ')
+		alen--;
+	char *argbuf = xstrndup(rest, alen);
+	const char *arg = argbuf;
 
 	if (strcmp(cmd, "join") == 0 || strcmp(cmd, "j") == 0)
 		cmd_join(app, arg);
+	else if (strcmp(cmd, "create") == 0)
+		cmd_create(app, arg);
 	else if (strcmp(cmd, "part") == 0 || strcmp(cmd, "leave") == 0)
 		cmd_part(app, arg, "leave");
 	else if (strcmp(cmd, "close") == 0 || strcmp(cmd, "wc") == 0)
@@ -2787,6 +2858,7 @@ static void run_command(App *app, const char *line)
 		cmd_help(app);
 	else
 		app_error(app, current(app), "Unknown command: /%s (see /help)", cmd);
+	free(argbuf);
 }
 
 void app_submit(App *app, const char *line)
@@ -2831,26 +2903,134 @@ void app_tab_reset(App *app)
 	app->ncomp = 0;
 }
 
-static void build_completions(App *app, const char *prefix, size_t plen)
+enum { COMP_NICK, COMP_PATH, COMP_ARG };
+
+static void add_comp(App *app, const char *text, const char *name)
+{
+	for (const char *c = text; *c; c++)
+		if ((unsigned char)*c < 0x20 || *c == 0x7f)
+			return;
+	for (size_t k = 0; k < app->ncomp; k++)
+		if (strcmp(app->comp[k], text) == 0)
+			return;
+	app->comp = xrealloc(app->comp, (app->ncomp + 1) * sizeof(*app->comp));
+	app->comp_names = xrealloc(app->comp_names, (app->ncomp + 1) * sizeof(*app->comp_names));
+	app->comp[app->ncomp] = xstrdup(text);
+	app->comp_names[app->ncomp++] = ui_sanitize(name ? name : text);
+}
+
+static void add_nicks(App *app, const char *prefix, size_t plen)
 {
 	Window *w = current(app);
 	for (size_t i = w->nlines; i > 0; i--) {
 		const Line *ln = &w->lines[i - 1];
 		if (!ln->nick || ln->own || ln->kind == LINE_EVENT)
 			continue;
-		if (!completes(ln->nick, prefix, plen) && !name_completes(ln->name, prefix, plen))
-			continue;
-		size_t k;
-		for (k = 0; k < app->ncomp; k++)
-			if (strcmp(app->comp[k], ln->nick) == 0)
-				break;
-		if (k < app->ncomp)
-			continue;
-		app->comp = xrealloc(app->comp, (app->ncomp + 1) * sizeof(*app->comp));
-		app->comp_names = xrealloc(app->comp_names, (app->ncomp + 1) * sizeof(*app->comp_names));
-		app->comp[app->ncomp] = xstrdup(ln->nick);
-		app->comp_names[app->ncomp++] = xstrdup(ln->name ? ln->name : ln->nick);
+		if (completes(ln->nick, prefix, plen) || name_completes(ln->name, prefix, plen))
+			add_comp(app, ln->nick, ln->name);
 	}
+}
+
+static void add_users(App *app, Server *srv, const char *prefix, size_t plen)
+{
+	if (plen > 0 && prefix[0] == '@') {
+		prefix++;
+		plen--;
+	}
+	add_nicks(app, prefix, plen);
+	for (size_t i = 0; i < srv->nsubs; i++) {
+		const Subscription *s = &srv->subs[i];
+		if (s->type != 'd' || !s->name || strstr(s->name, ", "))
+			continue;
+		const char *fname = app->show_usernames ? NULL : s->fname;
+		if (completes(s->name, prefix, plen) || name_completes(fname, prefix, plen))
+			add_comp(app, s->name, fname);
+	}
+}
+
+static void add_windows(App *app, Server *srv, const char *prefix, size_t plen, int channels_only)
+{
+	if (plen > 0 && prefix[0] == '#') {
+		prefix++;
+		plen--;
+	}
+	for (size_t i = 0; i < app->nwins; i++) {
+		const Window *w = app->wins[i];
+		if (w->srv != srv || !w->rid || (channels_only && w->type == 'd'))
+			continue;
+		const char *bare = w->name[0] == '#' ? w->name + 1 : w->name;
+		if (completes(bare, prefix, plen) || name_completes(w->label, prefix, plen))
+			add_comp(app, w->name, win_label(w));
+	}
+}
+
+static void add_channels(App *app, Server *srv, const char *prefix, size_t plen)
+{
+	if (plen > 0 && prefix[0] == '#') {
+		prefix++;
+		plen--;
+	}
+	Buf b;
+	buf_init(&b);
+	for (size_t i = 0; i < srv->nsubs; i++) {
+		const Subscription *s = &srv->subs[i];
+		if ((s->type != 'c' && s->type != 'p') || !completes(s->name, prefix, plen))
+			continue;
+		b.len = 0;
+		buf_printf(&b, "#%s", s->name);
+		add_comp(app, b.data, NULL);
+	}
+	buf_free(&b);
+}
+
+static int build_arg_completions(App *app)
+{
+	Input *in = &app->input;
+	if (in->text[0] != '/')
+		return 0;
+	char cmd[16];
+	size_t n = strcspn(in->text + 1, " ");
+	if (n == 0 || n >= sizeof(cmd) || 1 + n >= in->cur)
+		return 0;
+	for (size_t i = 0; i < n; i++)
+		cmd[i] = (char)tolower((unsigned char)in->text[1 + i]);
+	cmd[n] = '\0';
+	size_t start = 1 + n;
+	while (start < in->cur && in->text[start] == ' ')
+		start++;
+	const char *prefix = in->text + start;
+	size_t plen = in->cur - start;
+	int first_word = !memchr(prefix, ' ', plen);
+	Server *srv = cur_srv(app);
+	if (!srv)
+		return 0;
+	if (strcmp(cmd, "join") == 0 || strcmp(cmd, "j") == 0) {
+		if (!first_word)
+			return 0;
+		add_channels(app, srv, prefix, plen);
+	} else if (strcmp(cmd, "part") == 0 || strcmp(cmd, "leave") == 0 || strcmp(cmd, "close") == 0 ||
+	           strcmp(cmd, "wc") == 0 || strcmp(cmd, "window") == 0 || strcmp(cmd, "win") == 0 ||
+	           strcmp(cmd, "w") == 0) {
+		add_windows(app, srv, prefix, plen, 0);
+	} else if (strcmp(cmd, "query") == 0 || strcmp(cmd, "q") == 0 || strcmp(cmd, "whois") == 0 ||
+	           strcmp(cmd, "wi") == 0) {
+		if (!first_word)
+			return 0;
+		add_users(app, srv, prefix, plen);
+	} else if (strcmp(cmd, "msg") == 0) {
+		if (!first_word)
+			return 0;
+		if (plen > 0 && prefix[0] == '#')
+			add_windows(app, srv, prefix, plen, 1);
+		else
+			add_users(app, srv, prefix, plen);
+	} else {
+		return 0;
+	}
+	app->comp_start = start;
+	app->comp_len = plen;
+	app->comp_mode = COMP_ARG;
+	return 1;
 }
 
 static int build_path_completions(App *app)
@@ -2892,7 +3072,7 @@ static int build_path_completions(App *app)
 		app->comp_names[i] = xstrdup(list[i] + b);
 	}
 	app->ncomp = n;
-	app->comp_paths = 1;
+	app->comp_mode = COMP_PATH;
 	return 1;
 }
 
@@ -2900,7 +3080,7 @@ void app_tab_complete(App *app, int dir)
 {
 	Input *in = &app->input;
 	if (app->ncomp == 0) {
-		if (build_path_completions(app)) {
+		if (build_path_completions(app) || build_arg_completions(app)) {
 			if (app->ncomp == 0)
 				return;
 		} else {
@@ -2912,12 +3092,12 @@ void app_tab_complete(App *app, int dir)
 			size_t skip = plen > 0 && prefix[0] == '@';
 			if (plen == skip)
 				return;
-			build_completions(app, prefix + skip, plen - skip);
+			add_nicks(app, prefix + skip, plen - skip);
 			if (app->ncomp == 0)
 				return;
 			app->comp_start = start;
 			app->comp_len = plen;
-			app->comp_paths = 0;
+			app->comp_mode = COMP_NICK;
 		}
 		app->comp_idx = dir > 0 ? 0 : app->ncomp - 1;
 	} else {
@@ -2927,8 +3107,10 @@ void app_tab_complete(App *app, int dir)
 	Buf c;
 	buf_init(&c);
 	const char *pick = app->comp[app->comp_idx];
-	if (app->comp_paths)
+	if (app->comp_mode == COMP_PATH)
 		buf_printf(&c, "%s%s", pick, *pick && pick[strlen(pick) - 1] == '/' ? "" : " ");
+	else if (app->comp_mode == COMP_ARG)
+		buf_printf(&c, "%s ", pick);
 	else
 		buf_printf(&c, "@%s ", pick);
 	size_t clen = c.len;
@@ -2945,7 +3127,7 @@ void app_tab_complete(App *app, int dir)
 	in->text[in->len] = '\0';
 	app->comp_len = clen;
 	app->dirty = 1;
-	if (app->comp_paths && app->ncomp == 1)
+	if (app->comp_mode != COMP_NICK && app->ncomp == 1)
 		app_tab_reset(app);
 }
 
