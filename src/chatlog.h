@@ -65,8 +65,9 @@ typedef struct {
 	unsigned fill_call;
 	long long fill_end;
 	long long ready_at;
-	size_t fill_total;
 	size_t fill_done;
+	int fill_page;
+	long long call_at;
 	unsigned back_call;
 	size_t back_room;
 	long long back_at;
@@ -95,6 +96,9 @@ int chatlog_file_partial(ChatLog *log, const char *link);
 void chatlog_file_give_up(ChatLog *log, const char *link);
 /* the full history download has more to fetch, with to_join only back to the join time */
 int chatlog_backfill_open(const LogRoom *r, int to_join);
+int chatlog_needs_fill(const LogRoom *r);
+size_t chatlog_fill_left(const ChatLog *log);
+const char *chatlog_room_label(const LogRoom *r, char *buf, size_t n);
 void chatlog_progress(const ChatLog *log, int to_join, long long *have, long long *total, int *open);
 long long chatlog_ts(const Json *v);
 

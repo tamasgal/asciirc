@@ -23,6 +23,7 @@
 #define RECONNECT_MAX 60
 #define PING_IDLE 30000
 #define PING_TIMEOUT 15000
+#define LOG_CALL_TIMEOUT 60000
 #define UPLOAD_MAX (100L * 1024 * 1024)
 
 typedef struct {
@@ -1158,11 +1159,6 @@ static void on_status(void *ctx, int is_error, const char *text)
 	srv_msg(ctx, is_error ? LINE_ERROR : LINE_INFO, "%s", text);
 }
 
-static int needs_fill(const LogRoom *r)
-{
-	return r->lm < 0 || r->lm > r->synced;
-}
-
 static unsigned history_page(Server *srv, const char *rid, long long end)
 {
 	Buf p;
@@ -1185,12 +1181,14 @@ static void fill_step(Server *srv)
 	ChatLog *log = &srv->log;
 	if (!log->dir || log->fill_call || srv->rc.state != DDP_READY)
 		return;
-	for (; log->fill_next < log->nrooms; log->fill_next++, log->fill_end = 0) {
+	for (; log->fill_next < log->nrooms; log->fill_next++, log->fill_end = 0, log->fill_page = 0) {
 		LogRoom *r = &log->rooms[log->fill_next];
 		if (r->filled)
 			continue;
-		if (needs_fill(r)) {
+		if (chatlog_needs_fill(r)) {
 			log->fill_call = history_page(srv, r->rid, log->fill_end);
+			log->call_at = now_ms();
+			log->fill_page++;
 			return;
 		}
 		r->filled = 1;
@@ -1212,7 +1210,9 @@ static void fill_result(Server *srv, const Json *result, const char *error)
 		return;
 	int more = 0;
 	if (error) {
-		srv_msg(srv, LINE_ERROR, "Could not fetch missed messages: %s", error);
+		char name[128];
+		srv_msg(srv, LINE_ERROR, "Could not fetch new messages of %s, retried after the next reconnect: %s",
+			chatlog_room_label(&log->rooms[log->fill_next], name, sizeof(name)), error);
 	} else {
 		const Json *msgs = json_get(result, "messages");
 		size_t n = json_len(msgs);
@@ -1239,6 +1239,7 @@ static void fill_result(Server *srv, const Json *result, const char *error)
 	if (!more) {
 		log->fill_next++;
 		log->fill_end = 0;
+		log->fill_page = 0;
 		log->fill_done++;
 		chatlog_save(log);
 	}
@@ -1255,16 +1256,13 @@ static void log_start(Server *srv)
 	log->fill_next = 0;
 	log->fill_end = 0;
 	log->fill_call = 0;
-	log->fill_total = 0;
+	log->fill_page = 0;
 	log->fill_done = 0;
 	log->back_call = 0;
 	log->back_at = 0;
 	log->back_delay = srv->app->backfill_delay;
-	for (size_t i = 0; i < log->nrooms; i++) {
+	for (size_t i = 0; i < log->nrooms; i++)
 		log->rooms[i].filled = 0;
-		if (needs_fill(&log->rooms[i]))
-			log->fill_total++;
-	}
 	for (size_t i = 0; i < log->nfiles; i++)
 		log->files[i].failed = 0;
 	fill_step(srv);
@@ -1318,6 +1316,23 @@ static void backfill_step(App *app, Server *srv)
 		return;
 	log->back_room = (size_t)i;
 	log->back_call = history_page(srv, log->rooms[i].rid, log->rooms[i].oldest);
+	log->call_at = now_ms();
+}
+
+static void backfill_result(Server *srv, const Json *result, const char *error);
+
+/* a loadHistory that is never answered would hold up the gap fill or backfill until the next reconnect */
+static void log_call_timeout(Server *srv)
+{
+	ChatLog *log = &srv->log;
+	if ((!log->fill_call && !log->back_call) || now_ms() < log->call_at + LOG_CALL_TIMEOUT)
+		return;
+	char msg[64];
+	snprintf(msg, sizeof(msg), "no answer within %ds", LOG_CALL_TIMEOUT / 1000);
+	if (log->fill_call)
+		fill_result(srv, NULL, msg);
+	else
+		backfill_result(srv, NULL, msg);
 }
 
 static void backfill_result(Server *srv, const Json *result, const char *error)
@@ -1330,7 +1345,9 @@ static void backfill_result(Server *srv, const Json *result, const char *error)
 	if (error) {
 		log->back_delay = log->back_delay * 2 < BACKFILL_MAX_DELAY ? log->back_delay * 2 : BACKFILL_MAX_DELAY;
 		log->back_at = now_ms() + log->back_delay;
-		srv_msg(srv, LINE_ERROR, "History download paused for %llds: %s", log->back_delay / 1000, error);
+		char name[128];
+		srv_msg(srv, LINE_ERROR, "History download of %s paused for %llds: %s",
+			chatlog_room_label(&log->rooms[log->back_room], name, sizeof(name)), log->back_delay / 1000, error);
 		return;
 	}
 	log->back_delay = app->backfill_delay;
@@ -1573,8 +1590,10 @@ void app_ddp_tick(App *app)
 			schedule_reconnect(srv);
 		}
 	}
-	for (size_t i = 0; i < app->nservers; i++)
+	for (size_t i = 0; i < app->nservers; i++) {
+		log_call_timeout(app->servers[i]);
 		backfill_step(app, app->servers[i]);
+	}
 	fetch_tick(app);
 }
 
@@ -1602,6 +1621,11 @@ long long app_next_timer(const App *app)
 		const Server *srv = app->servers[i];
 		if (backfill_ready(app, srv) && backfill_room(app, &srv->log) >= 0 && (next < 0 || srv->log.back_at < next))
 			next = srv->log.back_at;
+		if (srv->log.fill_call || srv->log.back_call) {
+			t = srv->log.call_at + LOG_CALL_TIMEOUT;
+			if (next < 0 || t < next)
+				next = t;
+		}
 	}
 	long long f = fetch_timer(app);
 	if (f >= 0 && (next < 0 || f < next))
@@ -2791,6 +2815,69 @@ static void cmd_stats(App *app, const char *arg)
 		app_error(app, w, "No server named %s, /server lists them", arg);
 }
 
+/* what the attachment download of a server is doing right now */
+static void files_activity(App *app, Server *srv)
+{
+	ChatLog *log = &srv->log;
+	Window *w = current(app);
+	long long now = now_ms();
+	size_t failed = 0, back = 0;
+	for (size_t i = 0; i < log->nfiles; i++) {
+		failed += log->files[i].failed;
+		back += !log->files[i].failed && log->files[i].backfill;
+	}
+	if (app->fetch.pid > 0 && app->fetch.srv == srv)
+		app_info(app, w, "[%s] Downloading %s, %zu files queued", srv->name, path_base(app->fetch.path),
+			 log->nfiles);
+	else if (failed == log->nfiles)
+		app_info(app, w, "[%s] %zu files queued, retried after the next reconnect", srv->name, log->nfiles);
+	else if (back == log->nfiles - failed && app->fetch.back_at > now)
+		app_info(app, w, "[%s] %zu files queued, files of older messages one every %llds, next in %llds", srv->name,
+			 log->nfiles, app->backfill_delay / 1000, (app->fetch.back_at - now + 999) / 1000);
+	else
+		app_info(app, w, "[%s] %zu files queued", srv->name, log->nfiles);
+	if (failed && failed < log->nfiles)
+		app_info(app, w, "[%s] %zu of them failed and are retried after the next reconnect", srv->name, failed);
+}
+
+/* what the gap fill and the history download of a server are doing right now */
+static void backfill_activity(App *app, Server *srv)
+{
+	ChatLog *log = &srv->log;
+	Window *w = current(app);
+	long long now = now_ms();
+	char name[128];
+	size_t left = chatlog_fill_left(log);
+	if (srv->rc.state != DDP_READY) {
+		app_info(app, w, "[%s] Paused until the realtime connection is back", srv->name);
+	} else if (log->fill_next < log->nrooms && left > 0) {
+		const LogRoom *r = &log->rooms[log->fill_next];
+		app_info(app, w, "[%s] Fetching new messages (sync): %zu of %zu rooms done, now %s page %d", srv->name,
+			 log->fill_done, log->fill_done + left, chatlog_room_label(r, name, sizeof(name)), log->fill_page);
+		if (log->fill_call)
+			app_info(app, w, "[%s] Waiting %llds for the server, gives up after %ds", srv->name,
+				 (now - log->call_at) / 1000, LOG_CALL_TIMEOUT / 1000);
+	} else if (log->back_call) {
+		app_info(app, w, "[%s] Downloading older messages of %s, waiting %llds for the server", srv->name,
+			 chatlog_room_label(&log->rooms[log->back_room], name, sizeof(name)), (now - log->call_at) / 1000);
+	} else {
+		long k = backfill_room(app, log);
+		if (k < 0 && log->nfiles)
+			app_info(app, w, "[%s] All messages are stored", srv->name);
+		else if (k < 0)
+			app_info(app, w, "[%s] Nothing to download, the log is up to date", srv->name);
+		else if (!app->backfill)
+			app_info(app, w, "[%s] Older messages are left to download, /backfill on starts it", srv->name);
+		else
+			app_info(app, w, "[%s] Next page of %s in %llds%s", srv->name,
+				 chatlog_room_label(&log->rooms[k], name, sizeof(name)),
+				 log->back_at > now ? (log->back_at - now + 999) / 1000 : 0,
+				 log->back_delay > app->backfill_delay ? ", slowed down after an error" : "");
+	}
+	if (log->nfiles)
+		files_activity(app, srv);
+}
+
 static void cmd_backfill(App *app, const char *arg)
 {
 	if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
@@ -2814,13 +2901,31 @@ static void cmd_backfill(App *app, const char *arg)
 		long long have = 0, total = 0;
 		int open = 0;
 		chatlog_progress(log, !app->backfill_all, &have, &total, &open);
-		size_t done = 0;
+		size_t done = 0, more = 0;
+		Buf rest;
+		buf_init(&rest);
 		for (size_t k = 0; k < log->nrooms; k++) {
 			const LogRoom *r = &log->rooms[k];
-			done += r->done || (!app->backfill_all && r->synced && !chatlog_backfill_open(r, 1));
+			if (r->done || (!app->backfill_all && r->synced && !chatlog_backfill_open(r, 1))) {
+				done++;
+				continue;
+			}
+			if (rest.len >= 300) {
+				more++;
+			} else {
+				char name[128];
+				buf_printf(&rest, "%s%s (%s)", rest.len ? ", " : "", chatlog_room_label(r, name, sizeof(name)),
+					   r->synced ? "older messages left" : "not fetched yet");
+			}
 		}
 		app_info(app, current(app), "[%s] %zu of %zu rooms complete, %lld of %lld messages, %zu files queued, logs in %s",
 			 srv->name, done, log->nrooms, have, total, log->nfiles, log->dir);
+		backfill_activity(app, srv);
+		if (rest.len)
+			app_info(app, current(app), "[%s] Incomplete: %s", srv->name, rest.data);
+		if (more)
+			app_info(app, current(app), "[%s] and %zu more", srv->name, more);
+		buf_free(&rest);
 	}
 	if (!any)
 		app_info(app, current(app), "History logging is off, set logs in the config to enable it");
@@ -2976,7 +3081,7 @@ static void cmd_help(App *app)
 		"/reconnect              reconnect the realtime connection",
 		"/server [name]          list servers, or pick the one for the status window",
 		"/stats [server]         show statistics of every server, or of one",
-		"/backfill [on|off]      show the local history, or download the full history",
+		"/backfill [on|off]      show what the history sync is doing, or download the full history",
 		"/sidebar [on|off|n]     toggle the window list on the left, n sets its width",
 		"/quit                   exit",
 		"Keys: Ctrl+G go to a window by number or name, Ctrl+X jump to activity,",

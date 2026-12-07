@@ -1039,6 +1039,27 @@ int chatlog_backfill_open(const LogRoom *r, int to_join)
 	return !to_join || (r->joined > 0 && r->oldest > r->joined);
 }
 
+int chatlog_needs_fill(const LogRoom *r)
+{
+	return r->lm < 0 || r->lm > r->synced;
+}
+
+/* rooms the running gap fill still has to fetch, the current one included */
+size_t chatlog_fill_left(const ChatLog *log)
+{
+	size_t n = 0;
+	for (size_t i = log->fill_next; i < log->nrooms; i++)
+		n += !log->rooms[i].filled && chatlog_needs_fill(&log->rooms[i]);
+	return n;
+}
+
+const char *chatlog_room_label(const LogRoom *r, char *buf, size_t n)
+{
+	const char *name = r->name && *r->name ? r->name : r->rid;
+	snprintf(buf, n, "%s%s", r->type == 'd' ? "" : "#", name);
+	return buf;
+}
+
 /* messages logged and messages on the server, a finished room counts as complete */
 void chatlog_progress(const ChatLog *log, int to_join, long long *have, long long *total, int *open)
 {
