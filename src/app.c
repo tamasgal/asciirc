@@ -318,7 +318,9 @@ static int mentions_me(const Json *m, const char *me)
 
 static void put_size(Buf *b, long long n)
 {
-	if (n >= 1024 * 1024)
+	if (n >= 1024LL * 1024 * 1024)
+		buf_printf(b, "%.1f GB", n / 1073741824.0);
+	else if (n >= 1024 * 1024)
 		buf_printf(b, "%.1f MB", n / 1048576.0);
 	else if (n >= 1024)
 		buf_printf(b, "%lld kB", (n + 1023) / 1024);
@@ -2587,6 +2589,208 @@ static void cmd_server(App *app, const char *arg)
 	app_error(app, current(app), "No server named %s, /server lists them", arg);
 }
 
+static long long stat_num(const Json *j, const char *key)
+{
+	return (long long)json_num(json_get(j, key), 0);
+}
+
+/* keys is a NULL terminated list of key, label pairs, absent keys are skipped */
+static void stat_line(App *app, Window *w, const char *label, const Json *j, const char *total, const char *total_label,
+		      const char **keys)
+{
+	Buf b;
+	buf_init(&b);
+	for (size_t i = 0; keys[i]; i += 2)
+		if (json_get(j, keys[i]))
+			buf_printf(&b, "%s%lld %s", b.len ? ", " : "", stat_num(j, keys[i]), keys[i + 1]);
+	if (total && json_get(j, total))
+		app_info(app, w, " %-12s: %lld%s%s%s%s%s", label, stat_num(j, total), total_label ? " " : "",
+			 total_label ? total_label : "", b.len ? " (" : "", b.len ? b.data : "", b.len ? ")" : "");
+	else if (b.len)
+		app_info(app, w, " %-12s: %s", label, b.data);
+	buf_free(&b);
+}
+
+/* installedAt is when the uniqueID setting was created, which can be much later than the first message */
+static long long first_activity(Server *srv, const Json *j)
+{
+	long long first = chatlog_ts(json_get(j, "installedAt"));
+	const char *rid = "GENERAL";
+	for (size_t i = 0; i < srv->nsubs; i++)
+		if (srv->subs[i].type == 'c' && srv->subs[i].name && strcmp(srv->subs[i].name, "general") == 0)
+			rid = srv->subs[i].rid;
+	Buf path;
+	buf_init(&path);
+	buf_puts(&path, "/api/v1/channels.messages?count=1&sort=");
+	url_encode(&path, "{\"ts\":1}");
+	buf_puts(&path, "&roomId=");
+	url_encode(&path, rid);
+	Err e;
+	Json *m = rc_get(&srv->rc, path.data, e.err, sizeof(e.err));
+	buf_free(&path);
+	long long t = chatlog_ts(json_get(json_at(json_get(m, "messages"), 0), "ts"));
+	json_free(m);
+	if (t > 0 && (!first || t < first))
+		first = t;
+	for (size_t i = 0; i < srv->log.nrooms; i++) {
+		t = srv->log.rooms[i].oldest;
+		if (t > 0 && (!first || t < first))
+			first = t;
+	}
+	return first;
+}
+
+static void stats_full(App *app, Window *w, Server *srv, const Json *j)
+{
+	stat_line(app, w, "users", j, "totalUsers", NULL,
+		  (const char *[]){"onlineUsers", "online", "awayUsers", "away", "busyUsers", "busy", "offlineUsers",
+				   "offline", NULL});
+	static const char *acc[] = {"activeUsers", "active", "nonActiveUsers", "deactivated", "activeGuests", "guests",
+				    "appUsers", "apps", NULL};
+	Buf a;
+	buf_init(&a);
+	long long rest = stat_num(j, "totalUsers");
+	for (size_t i = 0; acc[i]; i += 2) {
+		if (!json_get(j, acc[i]))
+			continue;
+		buf_printf(&a, "%s%lld %s", a.len ? ", " : "", stat_num(j, acc[i]), acc[i + 1]);
+		rest -= stat_num(j, acc[i]);
+	}
+	/* the counts above leave out bot accounts such as rocket.cat */
+	if (a.len && json_get(j, "totalUsers") && rest > 0)
+		buf_printf(&a, ", %lld other", rest);
+	if (a.len)
+		app_info(app, w, " %-12s: %s", "accounts", a.data);
+	buf_free(&a);
+	stat_line(app, w, "rooms", j, "totalRooms", NULL,
+		  (const char *[]){"totalChannels", "channels", "totalPrivateGroups", "private groups", "totalDirect",
+				   "direct messages", "totalDiscussions", "discussions", NULL});
+	stat_line(app, w, "messages", j, "totalMessages", NULL,
+		  (const char *[]){"totalChannelMessages", "in channels", "totalPrivateGroupMessages", "in private groups",
+				   "totalDirectMessages", "direct", "totalThreads", "threads", NULL});
+	const Json *teams = json_get(j, "teams");
+	stat_line(app, w, "teams", teams, "totalTeams", NULL,
+		  (const char *[]){"totalRoomsInsideTeams", "rooms", NULL});
+	if (json_bool(json_get(j, "livechatEnabled")))
+		stat_line(app, w, "omnichannel", j, NULL, NULL,
+			  (const char *[]){"totalLivechat", "rooms", "totalLivechatMessages", "messages",
+					   "totalLivechatVisitors", "visitors", "totalLivechatAgents", "agents", NULL});
+	if (stat_num(j, "totalE2ERooms") || stat_num(j, "totalE2EMessages"))
+		stat_line(app, w, "encrypted", j, NULL, NULL,
+			  (const char *[]){"totalE2ERooms", "rooms", "totalE2EMessages", "messages", NULL});
+	if (stat_num(j, "federatedServers") || stat_num(j, "federatedUsers"))
+		stat_line(app, w, "federation", j, NULL, NULL,
+			  (const char *[]){"federatedServers", "servers", "federatedUsers", "users", NULL});
+	if (json_get(j, "uploadsTotal")) {
+		Buf size;
+		buf_init(&size);
+		put_size(&size, stat_num(j, "uploadsTotalSize"));
+		app_info(app, w, " %-12s: %lld files, %s", "uploads", stat_num(j, "uploadsTotal"), size.data);
+		buf_free(&size);
+	}
+	stat_line(app, w, "apps", json_get(j, "apps"), NULL, NULL,
+		  (const char *[]){"totalInstalled", "installed", "totalActive", "active", NULL});
+	const Json *in = json_get(j, "integrations");
+	if (in)
+		app_info(app, w, " %-12s: %lld incoming (%lld active), %lld outgoing (%lld active)", "integrations",
+			 stat_num(in, "totalIncoming"), stat_num(in, "totalIncomingActive"), stat_num(in, "totalOutgoing"),
+			 stat_num(in, "totalOutgoingActive"));
+	Buf b;
+	buf_init(&b);
+	time_t t = (time_t)(first_activity(srv, j) / 1000);
+	char s[32];
+	struct tm tm;
+	if (t) {
+		localtime_r(&t, &tm);
+		strftime(s, sizeof(s), "%Y-%m-%d", &tm);
+		buf_printf(&b, "in use since %s", s);
+	}
+	long long up = (long long)json_num(json_get(json_get(j, "process"), "uptime"), 0);
+	if (up > 0)
+		buf_printf(&b, "%sup %lldd %lldh", b.len ? ", " : "", up / 86400, up / 3600 % 24);
+	if (json_get(j, "instanceCount"))
+		buf_printf(&b, "%s%lld instances", b.len ? ", " : "", stat_num(j, "instanceCount"));
+	const char *mongo = json_get_str(j, "mongoVersion");
+	if (mongo)
+		buf_printf(&b, "%sMongoDB %s", b.len ? ", " : "", mongo);
+	t = parse_iso8601(json_get_str(j, "createdAt"));
+	if (t) {
+		localtime_r(&t, &tm);
+		strftime(s, sizeof(s), "%Y-%m-%d %H:%M", &tm);
+		buf_printf(&b, "%sstatistics from %s", b.len ? ", " : "", s);
+	}
+	if (b.len)
+		app_info(app, w, " %-12s: %s", "server", b.data);
+	buf_free(&b);
+}
+
+static long long list_total(Server *srv, const char *path)
+{
+	Err e;
+	Json *j = rc_get(&srv->rc, path, e.err, sizeof(e.err));
+	long long n = j ? (long long)json_num(json_get(j, "total"), -1) : -1;
+	json_free(j);
+	return n;
+}
+
+static void stats_server(App *app, Window *w, Server *srv)
+{
+	Buf b;
+	buf_init(&b);
+	base_url(&srv->rc.url, &b);
+	Err e;
+	Json *j = rc_get(&srv->rc, "/api/v1/statistics", e.err, sizeof(e.err));
+	const char *ver = json_get_str(j, "version");
+	app_info(app, w, "[%s] %s%s%s, %s", srv->name, b.data, ver ? ", Rocket.Chat " : "", ver ? ver : "",
+		 state_name(srv->rc.state));
+	buf_free(&b);
+	if (j) {
+		stats_full(app, w, srv, j);
+		json_free(j);
+	} else {
+		long long users = list_total(srv, "/api/v1/users.list?count=1");
+		long long chans = list_total(srv, "/api/v1/channels.list?count=1");
+		if (users >= 0)
+			app_info(app, w, " %-12s: %lld", "users", users);
+		if (chans >= 0)
+			app_info(app, w, " %-12s: %lld public", "channels", chans);
+		app_info(app, w, " Server statistics are not available (%s)", e.err);
+	}
+	size_t c = 0, p = 0, d = 0, open = 0, wins = 0;
+	for (size_t i = 0; i < srv->nsubs; i++) {
+		char t = srv->subs[i].type;
+		c += t == 'c';
+		p += t == 'p';
+		d += t == 'd';
+		open += srv->subs[i].open;
+	}
+	for (size_t i = 1; i < app->nwins; i++)
+		wins += app->wins[i]->srv == srv;
+	app_info(app, w, " %-12s: %zu rooms (%zu channels, %zu private groups, %zu direct), %zu open, %zu windows", "joined",
+		 srv->nsubs, c, p, d, open, wins);
+	if (srv->log.dir) {
+		long long msgs = 0;
+		for (size_t i = 0; i < srv->log.nrooms; i++)
+			msgs += srv->log.rooms[i].count;
+		app_info(app, w, " %-12s: %lld messages in %zu rooms, %zu files queued", "local log", msgs, srv->log.nrooms,
+			 srv->log.nfiles);
+	}
+}
+
+static void cmd_stats(App *app, const char *arg)
+{
+	Window *w = current(app);
+	int found = 0;
+	for (size_t i = 0; i < app->nservers; i++) {
+		if (*arg && str_casecmp(app->servers[i]->name, arg) != 0)
+			continue;
+		found = 1;
+		stats_server(app, w, app->servers[i]);
+	}
+	if (!found)
+		app_error(app, w, "No server named %s, /server lists them", arg);
+}
+
 static void cmd_backfill(App *app, const char *arg)
 {
 	if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
@@ -2771,6 +2975,7 @@ static void cmd_help(App *app)
 		"/upload file... [text]  upload files to the current room, Tab completes paths",
 		"/reconnect              reconnect the realtime connection",
 		"/server [name]          list servers, or pick the one for the status window",
+		"/stats [server]         show statistics of every server, or of one",
 		"/backfill [on|off]      show the local history, or download the full history",
 		"/sidebar [on|off|n]     toggle the window list on the left, n sets its width",
 		"/quit                   exit",
@@ -2852,6 +3057,8 @@ static void run_command(App *app, const char *line)
 		cmd_upload(app, arg);
 	else if (strcmp(cmd, "backfill") == 0)
 		cmd_backfill(app, arg);
+	else if (strcmp(cmd, "stats") == 0)
+		cmd_stats(app, arg);
 	else if (strcmp(cmd, "sidebar") == 0)
 		cmd_sidebar(app, arg);
 	else if (strcmp(cmd, "help") == 0)
