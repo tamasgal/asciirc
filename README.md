@@ -132,7 +132,7 @@ Local history:
 - When a server cannot be reached at startup, its windows and history are shown from disk and the client connects in the background, like after a lost connection. With a password login the password is kept in memory until then
 - Edits and deletions of old messages made while the client was not running are not picked up
 
-Commands: `/join #channel`, `/create [-p] #channel [user...]`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/sidebar [on|off|width]`, `/quit`.
+Commands: `/join #channel`, `/create [-p] #channel [user...]`, `/query user`, `/part`, `/names`, `/whois user`, `/win list`, `/server`, `/stats [server]`, `/theme name|random`, `/upload file`, `/backfill [on|off]`, `/sidebar [on|off|width]`, `/quit`.
 
 ## License
 
