@@ -77,6 +77,7 @@ Options:
 - `backfill_limit = joined|all`: download the history back to the time you joined each room (default), or all of it
 - `backfill_delay`: seconds between two requests of the full history download, default 10
 - `sidebar = on`: show the window list on the left at startup, `sidebar_width` sets its width in columns (default 20)
+- `notify = off`: no desktop notification for mentions and highlights. They are sent as `OSC 9`, which iTerm2, kitty, WezTerm and Ghostty show as notifications (in tmux only with `set -g allow-passthrough on`)
 - `highlight`: comma separated keywords that highlight a message like a mention. Case does not matter and only whole words match. At the top they apply to all servers, in a `[name]` section only to that server, in addition to the global ones. Your username always highlights. Can be given several times
 
 `./asciirc -S work` connects to the `[work]` server only.
