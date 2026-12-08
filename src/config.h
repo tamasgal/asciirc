@@ -30,6 +30,7 @@ typedef struct {
 	int show_usernames;
 	int sidebar;
 	int sidebar_width;
+	int no_notify;
 	char **highlights;
 	size_t nhighlights;
 	ServerConfig *servers;

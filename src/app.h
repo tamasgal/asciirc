@@ -226,6 +226,7 @@ typedef struct App {
 	int preview_rows;
 	int sidebar;
 	int sidebar_width;
+	int notify;
 	int side_focus;
 	int side_temp;
 	int side_filtering;

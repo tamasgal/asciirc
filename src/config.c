@@ -169,6 +169,11 @@ void config_parse(Config *cfg, const char *text, const char *path)
 				cfg->sidebar_width = (int)n;
 			continue;
 		}
+		if (strcmp(key, "notify") == 0) {
+			cfg->no_notify = strcmp(val, "off") == 0 || strcmp(val, "0") == 0 || strcmp(val, "no") == 0 ||
+					 strcmp(val, "false") == 0;
+			continue;
+		}
 		if (strcmp(key, "highlight") == 0) {
 			if (section >= 0)
 				add_words(&cfg->servers[section].highlights, &cfg->servers[section].nhighlights, val);

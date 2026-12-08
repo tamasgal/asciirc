@@ -734,6 +734,7 @@ int main(int argc, char **argv)
 	app.gfx = gfx_detect(cfg.images);
 	app.preview_rows = cfg.previews ? atoi(cfg.previews) : 8;
 	app.sidebar = cfg.sidebar;
+	app.notify = !cfg.no_notify;
 	if (cfg.sidebar_width > 0)
 		app.sidebar_width = cfg.sidebar_width;
 	app.downloads = downloads_dir(cfg.downloads);

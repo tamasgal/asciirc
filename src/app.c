@@ -164,6 +164,23 @@ static void win_remove(App *app, Window *w)
 	app->dirty = 1;
 }
 
+static void notify_line(const Window *w, const Line *ln)
+{
+	const char *text = ln->text + ln->ctx_len;
+	size_t len = strlen(text);
+	if (ln->meta_len && len > ln->meta_len)
+		len -= ln->meta_len + 1;
+	Buf b;
+	buf_init(&b);
+	buf_puts(&b, ln->name ? ln->name : ln->nick ? ln->nick : "?");
+	if (w->type != 'd')
+		buf_printf(&b, " in %s", w->name);
+	buf_puts(&b, ": ");
+	buf_append(&b, text, len);
+	ui_notify(b.data);
+	buf_free(&b);
+}
+
 static void win_append(App *app, Window *w, Line *ln, int notify)
 {
 	if (w->nlines == w->cap) {
@@ -196,6 +213,8 @@ static void win_append(App *app, Window *w, Line *ln, int notify)
 		}
 		if (a >= ACT_MSG && w->rid)
 			w->needs_read = 1;
+		if (ln->highlight && app->notify)
+			notify_line(w, ln);
 	}
 	app->dirty = 1;
 }

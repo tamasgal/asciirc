@@ -59,6 +59,26 @@ static void write_all(const char *s, size_t n)
 	}
 }
 
+/* OSC 9 desktop notification (iTerm2, kitty, WezTerm, Ghostty), passed through tmux when inside it */
+void ui_notify(const char *text)
+{
+	Buf b;
+	buf_init(&b);
+	int tmux = getenv("TMUX") != NULL;
+	buf_puts(&b, tmux ? "\x1bPtmux;\x1b\x1b]9;" : "\x1b]9;");
+	size_t n = 0;
+	for (const unsigned char *p = (const unsigned char *)text; *p && n < 200; p++, n++) {
+		if (n >= 190 && (*p & 0xc0) != 0x80)
+			break;
+		buf_putc(&b, *p < 0x20 || *p == 0x7f ? ' ' : (char)*p);
+	}
+	buf_putc(&b, '\a');
+	if (tmux)
+		buf_puts(&b, "\x1b\\");
+	write_all(b.data, b.len);
+	buf_free(&b);
+}
+
 static const char term_init[] = "\x1b[?1049h\x1b[?7l\x1b[?2004h\x1b[>1u\x1b[>4;1m\x1b[H\x1b[2J";
 static const char term_fini[] = "\x1b[0m\x1b[?7h\x1b[?2004l\x1b[?25h\x1b[<u\x1b[>4;0m\x1b[?1049l";
 
