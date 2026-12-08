@@ -17,8 +17,6 @@
 #define MAX_LINES 5000
 #define HISTORY_COUNT 50
 #define LOG_LOAD 1000
-/* the server's unread count already includes the message, raise the activity only */
-#define NOTIFY_COUNTED 2
 #define BACKFILL_MAX_DELAY 600000
 #define RECONNECT_MAX 60
 #define PING_IDLE 30000
@@ -160,6 +158,7 @@ static void win_remove(App *app, Window *w)
 	Window *c = current(app);
 	c->activity = ACT_NONE;
 	c->unread = 0;
+	c->unread_credit = 0;
 	if (!c->history_loaded)
 		load_history(app, c);
 	app->dirty = 1;
@@ -188,8 +187,12 @@ static void win_append(App *app, Window *w, Line *ln, int notify)
 		if (w != current(app)) {
 			if (a > w->activity)
 				w->activity = a;
-			if (a >= ACT_MSG && notify != NOTIFY_COUNTED)
-				w->unread++;
+			if (a >= ACT_MSG) {
+				if (w->unread_credit > 0)
+					w->unread_credit--;
+				else
+					w->unread++;
+			}
 		}
 		if (a >= ACT_MSG && w->rid)
 			w->needs_read = 1;
@@ -696,8 +699,6 @@ static void add_message(App *app, Window *w, const Json *m, int notify)
 			return;
 		}
 	}
-	if (notify && w->unread_sync && chatlog_ts(json_get(m, "ts")) <= w->unread_sync)
-		notify = NOTIFY_COUNTED;
 	win_append(app, w, &ln, notify);
 }
 
@@ -838,6 +839,7 @@ void app_switch(App *app, size_t idx)
 		w->marker = w->seen;
 	w->activity = ACT_NONE;
 	w->unread = 0;
+	w->unread_credit = 0;
 	if (!w->history_loaded)
 		load_history(app, w);
 	if (unread)
@@ -1090,9 +1092,10 @@ static void sync_unread(App *app, Window *w, const Json *sub)
 	const Json *unread = json_get(sub, "unread");
 	if (!unread || unread->type != JSON_NUMBER)
 		return;
-	w->unread = (int)unread->num;
-	const Json *upd = json_get(sub, "_updatedAt");
-	w->unread_sync = upd ? chatlog_ts(upd) : now_ms();
+	/* the server may count messages before they arrive here, those are not counted again */
+	int n = (int)unread->num;
+	w->unread_credit = n > w->unread ? n - w->unread : 0;
+	w->unread = n;
 	if (w->unread == 0 && !json_bool(json_get(sub, "alert"))) {
 		w->activity = ACT_NONE;
 		w->needs_read = 0;

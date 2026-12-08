@@ -65,7 +65,7 @@ typedef struct {
 	size_t cap;
 	Activity activity;
 	int unread;
-	long long unread_sync;
+	int unread_credit;
 	int scroll;
 	int history_loaded;
 	unsigned history_call;
