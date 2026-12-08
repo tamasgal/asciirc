@@ -8,7 +8,7 @@
 #include "ui.h"
 #include "util.h"
 
-#define ASCIIRC_VERSION "1.7.2"
+#define ASCIIRC_VERSION "1.7.3"
 
 #include <errno.h>
 #include <fcntl.h>
