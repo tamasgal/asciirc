@@ -1409,9 +1409,7 @@ static void on_ready(void *ctx)
 			snprintf(dur, sizeof(dur), "%lldm %llds", s / 60, s % 60);
 		else
 			snprintf(dur, sizeof(dur), "%lldh %lldm", s / 3600, s / 60 % 60);
-		for (size_t i = 0; i < app->nwins; i++)
-			if (app->wins[i]->srv == srv)
-				app_info(app, app->wins[i], "Reconnected after %s offline", dur);
+		srv_msg(srv, LINE_INFO, "Reconnected after %s offline", dur);
 		srv->lost_at = 0;
 	}
 	int again = srv->ever_ready || srv->subs_stale;
@@ -1537,12 +1535,8 @@ static void connection_lost(Server *srv, const char *why)
 	log_stop(srv, srv->rc.last_recv - 5000);
 	rc_ddp_disconnect(&srv->rc);
 	srv_msg(srv, LINE_ERROR, "Realtime connection %s", why);
-	if (srv->ever_ready && !srv->lost_at) {
+	if (srv->ever_ready && !srv->lost_at)
 		srv->lost_at = now_ms();
-		for (size_t i = 0; i < app->nwins; i++)
-			if (app->wins[i]->srv == srv)
-				app_error(app, app->wins[i], "Connection to the server %s, reconnecting", why);
-	}
 	schedule_reconnect(srv);
 	app->dirty = 1;
 }
@@ -1828,8 +1822,6 @@ void app_start(App *app)
 				subs_from_log(app, srv);
 			srv_msg(srv, LINE_INFO, "%zu windows from the local history, connecting in the background", app->nwins - before);
 			srv->lost_at = now_ms();
-			for (size_t k = before; k < app->nwins; k++)
-				app_error(app, app->wins[k], "Server not reachable, showing the local history");
 			schedule_reconnect(srv);
 			continue;
 		}
